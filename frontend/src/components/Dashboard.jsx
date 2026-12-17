@@ -2,7 +2,7 @@ import ResultCard from './ResultCard';
 import WelcomeScreen from './WelcomeScreen';
 
 
-const Dashboard = ({ items, onDelete, loading = false, onUpload }) => {
+const Dashboard = ({ items, onDelete, loading = false, onUpload, onUpdated }) => {
   // Show welcome screen when there are no items and not loading
   if (items.length === 0 && !loading) {
     return <WelcomeScreen onUpload={onUpload} loading={loading} />;
@@ -44,7 +44,7 @@ const Dashboard = ({ items, onDelete, loading = false, onUpload }) => {
               className="animate-stagger-fade-in hover:scale-105 transition-transform duration-300"
               style={{ animationDelay: `${index * 150}ms` }}
             >
-              <ResultCard item={item} onDelete={onDelete} />
+              <ResultCard item={item} onDelete={onDelete} onUpdated={onUpdated} />
             </div>
           ))}
         </div>

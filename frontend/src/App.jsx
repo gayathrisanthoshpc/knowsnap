@@ -57,8 +57,9 @@ function App() {
       // Clear success message after 5 seconds
       setTimeout(() => setSuccess(null), 5000);
 
-      // Refresh items
+      // Refresh items and timeline
       await fetchItems();
+      window.dispatchEvent(new Event('knowsnap:timeline-updated'));
     } catch (err) {
       setError(err.response?.data?.detail || 'Upload failed');
       console.error(err);
@@ -91,6 +92,7 @@ function App() {
       setSuccess('Item deleted successfully!');
       setTimeout(() => setSuccess(null), 3000);
       await fetchItems();
+      window.dispatchEvent(new Event('knowsnap:timeline-updated'));
     } catch (err) {
       setError('Failed to delete item');
       console.error(err);
@@ -141,6 +143,7 @@ function App() {
       setSuccess('All items deleted.');
       setTimeout(() => setSuccess(null), 4000);
       await fetchItems();
+      window.dispatchEvent(new Event('knowsnap:timeline-updated'));
     } catch (err) {
       setError('Failed to delete all items.');
       console.error(err);
@@ -154,6 +157,7 @@ function App() {
     if (file) {
       handleUpload(file);
     }
+    e.target.value = '';
   };
 
   return (
@@ -393,6 +397,7 @@ function App() {
               onFilter={handleFilter}
               loading={fetchingItems}
               onUpload={handleUpload}
+              onUpdated={fetchItems}
             />
 
             {items.length > 0 && (

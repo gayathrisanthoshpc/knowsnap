@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { Trash2, Eye, EyeOff, CheckCircle, Calendar, BookOpen, Code, Clock, Edit3, Save, X, CheckSquare, Square } from 'lucide-react';
 import axios from 'axios';
 
@@ -40,7 +40,7 @@ const typeColors = {
   },
 };
 
-const ResultCard = ({ item, onDelete }) => {
+const ResultCard = ({ item, onDelete, onUpdated }) => {
   const [showRawText, setShowRawText] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [editedText, setEditedText] = useState(item.extracted_text);
@@ -49,10 +49,22 @@ const ResultCard = ({ item, onDelete }) => {
   const [isCompleted, setIsCompleted] = useState(item.completed || false);
   const [isUpdating, setIsUpdating] = useState(false);
 
-  const TypeIcon = typeIcons[item.type];
-  const colors = typeColors[item.type];
+  const TypeIcon = typeIcons[item.type] || BookOpen;
+  const colors = typeColors[item.type] || typeColors.NOTE;
 
   const API_BASE_URL = 'http://localhost:8000';
+
+  useEffect(() => {
+    setEditedText(item.extracted_text || '');
+    setSelectedType(item.type);
+    setDueDate(item.due_date ? new Date(item.due_date).toISOString().split('T')[0] : '');
+    setIsCompleted(item.completed || false);
+  }, [item]);
+
+  const notifyUpdated = () => {
+    if (onUpdated) onUpdated();
+    window.dispatchEvent(new Event('knowsnap:timeline-updated'));
+  };
 
   const handleDelete = () => {
     if (window.confirm('Are you sure you want to delete this item?')) {
@@ -70,15 +82,12 @@ const ResultCard = ({ item, onDelete }) => {
         due_date: dueDate || null
       };
 
-      await axios.put(`${API_BASE_URL}/items/${item.id}`, updateData);
-      
-      // Update local state
-      item.extracted_text = editedText;
-      item.type = selectedType;
-      item.completed = isCompleted;
-      item.due_date = dueDate;
-      
+      const response = await axios.put(`${API_BASE_URL}/items/${item.id}`, updateData);
+
+      // Update local state from the server response
+      setDueDate(response.data.due_date ? new Date(response.data.due_date).toISOString().split('T')[0] : '');
       setIsEditing(false);
+      notifyUpdated();
     } catch (error) {
       console.error('Failed to update item:', error);
       alert('Failed to update item. Please try again.');
@@ -101,7 +110,7 @@ const ResultCard = ({ item, onDelete }) => {
     
     try {
       await axios.put(`${API_BASE_URL}/items/${item.id}`, { completed: newCompleted });
-      item.completed = newCompleted;
+      notifyUpdated();
     } catch (error) {
       console.error('Failed to update completion status:', error);
       setIsCompleted(!newCompleted); // Revert on error
@@ -109,10 +118,16 @@ const ResultCard = ({ item, onDelete }) => {
   };
 
   const highlightText = (text) => {
-    if (!text) return text;
-    
-    // Simple highlighting - replace **HIGHLIGHT** markers with styled spans
-    return text.replace(/\*\*HIGHLIGHT\*\*(.*?)\*\*ENDHIGHLIGHT\*\*/g, '<mark class="bg-yellow-200 text-black px-1 rounded">$1</mark>');
+    if (!text) return '';
+
+    // Escape HTML first so extracted text cannot inject markup,
+    // then replace **HIGHLIGHT** markers with styled spans.
+    const escaped = text
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+    return escaped.replace(/\*\*HIGHLIGHT\*\*(.*?)\*\*ENDHIGHLIGHT\*\*/g, '<mark class="bg-yellow-200 text-black px-1 rounded">$1</mark>');
   };
 
   return (
@@ -239,7 +254,7 @@ const ResultCard = ({ item, onDelete }) => {
             Action Items
           </h4>
           <ul className="space-y-2">
-            {item.actions.map((action, index) => (
+            {(item.actions || []).map((action, index) => (
               <li key={index} className="flex items-start text-sm text-white/70 animate-stagger-fade-in" style={{ animationDelay: `${0.4 + index * 0.1}s` }}>
                 <span className={`inline-block w-1.5 h-1.5 ${colors.accent} rounded-full mt-2 mr-3 flex-shrink-0 animate-scale-bounce`}></span>
                 {action}

@@ -5,3 +5,7 @@ pytesseract
 Pillow
 sqlalchemy
 python-dotenv
+
+# Tests
+pytest
+httpx

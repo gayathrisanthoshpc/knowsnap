@@ -63,6 +63,14 @@ def classify_text(text):
     }
     
     max_type = max(scores, key=scores.get)
+
+    # Give an explicit reminder-style heading priority over keyword counts.
+    first_line = next(
+        (line.strip() for line in text.splitlines() if line.strip()),
+        ""
+    )
+    if re.search(r'\b(?:reminder|appointment|meeting)\b', first_line, re.IGNORECASE):
+        max_type = 'REMINDER'
     
     # If all scores are 0, default to NOTE
     if scores[max_type] == 0:
@@ -194,6 +202,30 @@ def detect_due_date(text):
         r'(\d{4})[/-](\d{1,2})[/-](\d{1,2})',  # YYYY/MM/DD
     ]
     
+    # Detect dates written with month names, such as December 22, 2026.
+    named_date_patterns = [
+        (
+            r'\b[A-Za-z]+\s+\d{1,2},?\s+\d{4}\b',
+            ("%B %d, %Y", "%B %d %Y", "%b %d, %Y", "%b %d %Y")
+        ),
+        (
+            r'\b\d{1,2}\s+[A-Za-z]+\s+\d{4}\b',
+            ("%d %B %Y", "%d %b %Y")
+        ),
+    ]
+
+    for pattern, formats in named_date_patterns:
+        match = re.search(pattern, text)
+        if match:
+            date_text = match.group(0)
+            for date_format in formats:
+                try:
+                    due_date = datetime.strptime(date_text, date_format)
+                    if due_date > now:
+                        return due_date.isoformat()
+                except ValueError:
+                    continue
+
     for pattern in date_patterns:
         match = re.search(pattern, text)
         if match:

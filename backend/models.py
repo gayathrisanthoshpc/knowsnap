@@ -1,8 +1,14 @@
-from sqlalchemy import Column, Integer, String, Text, DateTime, Boolean, ForeignKey
-from sqlalchemy.sql import func
-from sqlalchemy.orm import relationship
-from database import Base
 import json
+
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy.orm import relationship
+from sqlalchemy.sql import func
+
+try:
+    from .database import Base
+except ImportError:
+    from database import Base
+
 
 class Item(Base):
     __tablename__ = "items"
@@ -14,15 +20,25 @@ class Item(Base):
     title = Column(String)
     summary = Column(Text)
     actions = Column(Text)  # JSON string
-    completed = Column(Boolean, default=False)
+    completed = Column(Boolean, default=False, nullable=False)
     due_date = Column(DateTime, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
     # Relationship to timeline
-    timeline_entries = relationship("TimelineEntry", back_populates="item", cascade="all, delete-orphan")
+    timeline_entries = relationship(
+        "TimelineEntry",
+        back_populates="item",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
 
     def to_dict(self):
+        try:
+            actions = json.loads(self.actions) if self.actions else []
+        except (TypeError, ValueError):
+            actions = []
+
         return {
             "id": self.id,
             "filename": self.filename,
@@ -30,18 +46,21 @@ class Item(Base):
             "type": self.type,
             "title": self.title,
             "summary": self.summary,
-            "actions": json.loads(self.actions) if self.actions else [],
-            "completed": self.completed,
+            "actions": actions,
+            "completed": bool(self.completed),
             "due_date": self.due_date.isoformat() if self.due_date else None,
             "created_at": self.created_at.isoformat() if self.created_at else None,
-            "updated_at": self.updated_at.isoformat() if self.updated_at else None
+            "updated_at": self.updated_at.isoformat() if self.updated_at else None,
         }
+
 
 class TimelineEntry(Base):
     __tablename__ = "timeline_entries"
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
-    item_id = Column(Integer, ForeignKey("items.id"), nullable=False)
+    item_id = Column(
+        Integer, ForeignKey("items.id", ondelete="CASCADE"), nullable=False, index=True
+    )
     action = Column(String, nullable=False)  # UPLOAD, EDIT, CATEGORY_CHANGE, COMPLETED, DUE_DATE_SET
     old_value = Column(Text, nullable=True)
     new_value = Column(Text, nullable=True)
@@ -57,5 +76,5 @@ class TimelineEntry(Base):
             "action": self.action,
             "old_value": self.old_value,
             "new_value": self.new_value,
-            "created_at": self.created_at.isoformat() if self.created_at else None
+            "created_at": self.created_at.isoformat() if self.created_at else None,
         }

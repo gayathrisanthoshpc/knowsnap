@@ -28,6 +28,9 @@ const Timeline = () => {
 
   useEffect(() => {
     fetchTimeline();
+    const refresh = () => fetchTimeline();
+    window.addEventListener('knowsnap:timeline-updated', refresh);
+    return () => window.removeEventListener('knowsnap:timeline-updated', refresh);
   }, []);
 
   const fetchTimeline = async () => {
@@ -46,7 +49,7 @@ const Timeline = () => {
 
     switch (action) {
       case 'UPLOAD':
-        return `Uploaded ${item_type.toLowerCase()}: "${item_title}"`;
+        return `Uploaded ${(item_type || 'item').toLowerCase()}: "${item_title}"`;
       case 'EDIT':
         return `Edited text in "${item_title}"`;
       case 'CATEGORY_CHANGE':
@@ -55,9 +58,10 @@ const Timeline = () => {
         return `Marked "${item_title}" as completed`;
       case 'UNCOMPLETED':
         return `Marked "${item_title}" as incomplete`;
-      case 'DUE_DATE_SET':
+      case 'DUE_DATE_SET': {
         const dateStr = new_value ? new Date(new_value).toLocaleDateString() : 'cleared';
         return `Set due date to ${dateStr} for "${item_title}"`;
+      }
       default:
         return `${action} on "${item_title}"`;
     }

@@ -1,0 +1,266 @@
+import io
+from datetime import datetime, timedelta
+
+import pytest
+from PIL import Image
+
+import main
+from classifier import classify_text
+from models import Item, TimelineEntry
+
+
+def make_png_bytes(color=(255, 255, 255)):
+    image = Image.new("RGB", (120, 60), color=color)
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def upload(client, filename="shot.png", content=None, content_type="image/png"):
+    return client.post(
+        "/upload",
+        files={"file": (filename, content if content is not None else make_png_bytes(), content_type)},
+    )
+
+
+def test_root(client):
+    response = client.get("/")
+    assert response.status_code == 200
+    assert response.json() == {"message": "KnowSnap API"}
+
+
+def test_items_and_timeline_empty(client):
+    assert client.get("/items").json() == []
+    assert client.get("/timeline").json() == []
+
+
+def test_upload_extracts_classifies_and_tracks_timeline(client, monkeypatch):
+    monkeypatch.setattr(
+        main,
+        "extract_text_from_image",
+        lambda path: "Submit homework assignment tomorrow",
+    )
+
+    response = upload(client)
+    assert response.status_code == 200
+    data = response.json()
+    assert data["type"] == "TASK"
+    assert data["title"]
+    assert data["completed"] is False
+    assert data["due_date"] is not None
+    assert data["actions"]
+    assert (main.UPLOAD_DIR / data["filename"]).exists()
+
+    items = client.get("/items").json()
+    assert len(items) == 1
+    assert items[0]["id"] == data["id"]
+
+    timeline = client.get("/timeline").json()
+    assert len(timeline) == 1
+    assert timeline[0]["action"] == "UPLOAD"
+    assert timeline[0]["item_id"] == data["id"]
+    assert timeline[0]["item_title"] == data["title"]
+    assert timeline[0]["item_type"] == "TASK"
+
+
+def test_upload_rejects_invalid_extension(client):
+    response = upload(client, filename="notes.txt", content=b"hello", content_type="text/plain")
+    assert response.status_code == 400
+    assert "Only image files" in response.json()["detail"]
+    assert client.get("/items").json() == []
+
+
+def test_upload_rejects_non_image_content(client):
+    response = upload(client, filename="fake.png", content=b"not an image")
+    assert response.status_code == 400
+    assert "valid image" in response.json()["detail"]
+    assert list(main.UPLOAD_DIR.glob("*")) == []
+
+
+def test_upload_rejects_oversized_file(client, monkeypatch):
+    monkeypatch.setattr(main, "extract_text_from_image", lambda path: "text")
+    big = b"0" * (main.MAX_FILE_SIZE + 10)
+    response = upload(client, content=big)
+    assert response.status_code == 400
+    assert "10MB" in response.json()["detail"]
+    assert client.get("/items").json() == []
+
+
+def test_upload_rejects_empty_file(client):
+    response = upload(client, content=b"")
+    assert response.status_code == 400
+    assert client.get("/items").json() == []
+
+
+def test_upload_cleans_up_when_no_text_found(client, monkeypatch):
+    monkeypatch.setattr(main, "extract_text_from_image", lambda path: "")
+    response = upload(client)
+    assert response.status_code == 400
+    assert "No text" in response.json()["detail"]
+    assert list(main.UPLOAD_DIR.glob("*")) == []
+    assert client.get("/items").json() == []
+
+
+def test_upload_cleans_up_when_ocr_unavailable(client, monkeypatch):
+    def fail(path):
+        raise RuntimeError("Tesseract OCR is not installed.")
+
+    monkeypatch.setattr(main, "extract_text_from_image", fail)
+    response = upload(client)
+    assert response.status_code == 503
+    assert "Tesseract" in response.json()["detail"]
+    assert list(main.UPLOAD_DIR.glob("*")) == []
+
+
+def test_real_ocr_function_returns_text_or_runtime_error(client, monkeypatch):
+    """Run the real OCR module. It either reads the image or reports missing Tesseract."""
+    monkeypatch.undo()
+    png = make_png_bytes()
+    path = main.UPLOAD_DIR / "ocr_probe.png"
+    path.write_bytes(png)
+    try:
+        text = main.extract_text_from_image(path)
+        assert isinstance(text, str)
+    except RuntimeError as exc:
+        assert "OCR" in str(exc) or "Tesseract" in str(exc)
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def test_filter_items_by_type(client, monkeypatch):
+    texts = iter(["Submit homework assignment", "Lecture notes chapter summary"])
+    monkeypatch.setattr(main, "extract_text_from_image", lambda path: next(texts))
+
+    first = upload(client).json()
+    second = upload(client).json()
+    assert first["type"] != second["type"]
+
+    response = client.get("/items", params={"type": "TASK"})
+    assert response.status_code == 200
+    assert [item["id"] for item in response.json()] == [first["id"]]
+
+    bad = client.get("/items", params={"type": "UNKNOWN"})
+    assert bad.status_code == 400
+
+
+def test_update_item_records_timeline_entries(client, monkeypatch, db_session):
+    monkeypatch.setattr(main, "extract_text_from_image", lambda path: "Submit homework assignment")
+    item = upload(client).json()
+
+    update = {
+        "extracted_text": "Updated task text",
+        "type": "REMINDER",
+        "completed": True,
+        "due_date": "2027-01-15",
+    }
+    response = client.put(f"/items/{item['id']}", json=update)
+    assert response.status_code == 200
+    updated = response.json()
+    assert updated["extracted_text"] == "Updated task text"
+    assert updated["type"] == "REMINDER"
+    assert updated["completed"] is True
+    assert updated["due_date"].startswith("2027-01-15")
+    assert updated["updated_at"] is not None
+
+    db_session.expire_all()
+    stored = db_session.query(Item).filter(Item.id == item["id"]).one()
+    assert stored.completed is True
+
+    entries = (
+        db_session.query(TimelineEntry)
+        .filter(TimelineEntry.item_id == item["id"])
+        .order_by(TimelineEntry.id.asc())
+        .all()
+    )
+    actions = [entry.action for entry in entries]
+    assert actions == ["UPLOAD", "EDIT", "CATEGORY_CHANGE", "COMPLETED", "DUE_DATE_SET"]
+
+    # Clearing the due date records another DUE_DATE_SET entry.
+    clear = client.put(f"/items/{item['id']}", json={"due_date": None})
+    assert clear.status_code == 200
+    assert clear.json()["due_date"] is None
+
+    # Timeline endpoint returns newest first and respects limit.
+    timeline = client.get("/timeline", params={"limit": 3}).json()
+    assert len(timeline) == 3
+    assert timeline[0]["action"] == "DUE_DATE_SET"
+    assert timeline[0]["item_id"] == item["id"]
+
+
+def test_update_item_validation_and_not_found(client, monkeypatch):
+    monkeypatch.setattr(main, "extract_text_from_image", lambda path: "Submit homework assignment")
+    item = upload(client).json()
+
+    assert client.put("/items/999999", json={"completed": True}).status_code == 404
+    assert client.put(f"/items/{item['id']}", json={"type": "BAD"}).status_code == 400
+    assert client.put(f"/items/{item['id']}", json={"completed": "yes"}).status_code == 400
+    assert client.put(f"/items/{item['id']}", json={"due_date": "not-a-date"}).status_code == 400
+    assert client.put(f"/items/{item['id']}", json={"extracted_text": 123}).status_code == 400
+
+    # No partial update may have been saved.
+    unchanged = client.get("/items").json()[0]
+    assert unchanged["type"] == item["type"]
+    assert unchanged["completed"] is False
+    assert unchanged["extracted_text"] == item["extracted_text"]
+
+
+def test_delete_item_removes_file_and_timeline(client, monkeypatch, db_session):
+    monkeypatch.setattr(main, "extract_text_from_image", lambda path: "Lecture notes chapter summary")
+    item = upload(client).json()
+    file_path = main.UPLOAD_DIR / item["filename"]
+    assert file_path.exists()
+
+    response = client.delete(f"/items/{item['id']}")
+    assert response.status_code == 200
+    assert not file_path.exists()
+    assert client.get("/items").json() == []
+    assert client.get("/timeline").json() == []
+    assert db_session.query(TimelineEntry).count() == 0
+
+    assert client.delete(f"/items/{item['id']}").status_code == 404
+
+
+def test_timeline_limit_validation(client):
+    assert client.get("/timeline", params={"limit": 0}).status_code == 422
+
+
+@pytest.mark.parametrize(
+    "text,expected_type",
+    [
+        ("Submit homework assignment due 12/31/2027", "TASK"),
+        ("Meeting appointment tomorrow at 3 pm", "REMINDER"),
+        ("Lecture notes chapter summary", "NOTE"),
+        ("def hello():\n    print('hi')", "CODE"),
+    ],
+)
+def test_classifier_types(text, expected_type):
+    result = classify_text(text)
+    assert result["type"] == expected_type
+
+
+def test_classifier_detects_relative_due_date():
+    result = classify_text("Submit homework tomorrow")
+    assert result["type"] == "TASK"
+    parsed = datetime.fromisoformat(result["due_date"])
+    assert parsed.date() == (datetime.now() + timedelta(days=1)).date()
+
+
+def test_assignment_submission_reminder_classification():
+    text = """
+    Assignment Submission Reminder
+    Course: Database Management Systems
+    Action Required: Submit the completed assignment report.
+    Deadline: December 22, 2026
+    Priority: High
+    Status: Pending
+    Reminder: Upload the final PDF to the college portal before the deadline.
+    """
+    result = classify_text(text)
+    assert result["type"] == "REMINDER"
+
+
+def test_classifier_detects_written_month_date():
+    result = classify_text("Assignment submission deadline: December 22, 2026")
+    assert result["due_date"] is not None
+    parsed = datetime.fromisoformat(result["due_date"])
+    assert parsed.date().isoformat() == "2026-12-22"
