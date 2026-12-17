@@ -1,3 +1,4 @@
+
 import { useState, useEffect } from 'react';
 import { Trash2, Eye, EyeOff, CheckCircle, Calendar, BookOpen, Code, Clock, Edit3, Save, X, CheckSquare, Square } from 'lucide-react';
 import axios from 'axios';
@@ -84,7 +85,6 @@ const ResultCard = ({ item, onDelete, onUpdated }) => {
 
       const response = await axios.put(`${API_BASE_URL}/items/${item.id}`, updateData);
 
-      // Update local state from the server response
       setDueDate(response.data.due_date ? new Date(response.data.due_date).toISOString().split('T')[0] : '');
       setIsEditing(false);
       notifyUpdated();
@@ -107,27 +107,53 @@ const ResultCard = ({ item, onDelete, onUpdated }) => {
   const toggleCompleted = async () => {
     const newCompleted = !isCompleted;
     setIsCompleted(newCompleted);
-    
+
     try {
       await axios.put(`${API_BASE_URL}/items/${item.id}`, { completed: newCompleted });
       notifyUpdated();
     } catch (error) {
       console.error('Failed to update completion status:', error);
-      setIsCompleted(!newCompleted); // Revert on error
+      setIsCompleted(!newCompleted);
     }
   };
 
   const highlightText = (text) => {
     if (!text) return '';
 
-    // Escape HTML first so extracted text cannot inject markup,
-    // then replace **HIGHLIGHT** markers with styled spans.
     const escaped = text
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;');
-    return escaped.replace(/\*\*HIGHLIGHT\*\*(.*?)\*\*ENDHIGHLIGHT\*\*/g, '<mark class="bg-yellow-200 text-black px-1 rounded">$1</mark>');
+
+    return escaped.replace(
+      /\*\*HIGHLIGHT\*\*(.*?)\*\*ENDHIGHLIGHT\*\*/g,
+      '<mark class="bg-yellow-200 text-black px-1 rounded">$1</mark>'
+    );
+  };
+
+  // Interpret timezone-less database timestamps as UTC and display them in IST.
+  const formatTimestamp = (timestamp) => {
+    if (!timestamp) return 'Time unavailable';
+
+    const hasTimezone = /(?:Z|[+-]\d{2}:\d{2})$/i.test(timestamp);
+    const utcTimestamp = hasTimezone ? timestamp : `${timestamp}Z`;
+
+    const date = new Date(utcTimestamp);
+
+    if (Number.isNaN(date.getTime())) {
+      return 'Time unavailable';
+    }
+
+    return date.toLocaleString('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    });
   };
 
   return (
@@ -138,6 +164,7 @@ const ResultCard = ({ item, onDelete, onUpdated }) => {
             <div className={`p-2 rounded-lg ${colors.bg} border border-white/10 animate-scale-bounce`}>
               <TypeIcon className={`h-4 w-4 ${colors.icon} animate-pulse`} />
             </div>
+
             <div>
               {isEditing ? (
                 <select
@@ -155,18 +182,14 @@ const ResultCard = ({ item, onDelete, onUpdated }) => {
                   {item.type}
                 </div>
               )}
+
               <div className="flex items-center text-xs text-white/60 mt-2 animate-fade-in" style={{ animationDelay: '0.1s' }}>
                 <Clock className="h-3 w-3 mr-1.5 animate-bounce" />
-                {new Date(item.created_at).toLocaleDateString('en-US', {
-                  month: 'short',
-                  day: 'numeric',
-                  year: 'numeric',
-                  hour: '2-digit',
-                  minute: '2-digit'
-                })}
+                {formatTimestamp(item.created_at)}
               </div>
             </div>
           </div>
+
           <div className="flex items-center space-x-2">
             {item.type === 'TASK' && (
               <button
@@ -177,6 +200,7 @@ const ResultCard = ({ item, onDelete, onUpdated }) => {
                 {isCompleted ? <CheckSquare className="h-4 w-4" /> : <Square className="h-4 w-4" />}
               </button>
             )}
+
             {isEditing ? (
               <>
                 <button
@@ -187,6 +211,7 @@ const ResultCard = ({ item, onDelete, onUpdated }) => {
                 >
                   {isUpdating ? <div className="animate-spin h-4 w-4 border-2 border-green-400 border-t-transparent rounded-full" /> : <Save className="h-4 w-4" />}
                 </button>
+
                 <button
                   onClick={handleCancel}
                   className="p-2 rounded-lg bg-red-500/10 hover:bg-red-500/20 border border-red-400/20 text-red-400 hover:text-red-300 transition-all duration-300 hover:scale-110"
@@ -204,6 +229,7 @@ const ResultCard = ({ item, onDelete, onUpdated }) => {
                 <Edit3 className="h-4 w-4" />
               </button>
             )}
+
             <button
               onClick={handleDelete}
               className="p-2 rounded-lg bg-red-500/10 hover:bg-red-500/20 border border-red-400/20 text-red-400 hover:text-red-300 transition-all duration-300 hover:scale-110 hover:rotate-12"
@@ -225,7 +251,10 @@ const ResultCard = ({ item, onDelete, onUpdated }) => {
 
         {isEditing && (
           <div className="mb-4 p-4 bg-[#1a1410]/50 rounded-lg border border-white/10">
-            <label className="block text-sm font-medium text-white/80 mb-2">Due Date (optional)</label>
+            <label className="block text-sm font-medium text-white/80 mb-2">
+              Due Date (optional)
+            </label>
+
             <input
               type="date"
               value={dueDate}
@@ -253,9 +282,14 @@ const ResultCard = ({ item, onDelete, onUpdated }) => {
             <CheckCircle className="h-4 w-4 mr-2 text-green-400 animate-bounce" />
             Action Items
           </h4>
+
           <ul className="space-y-2">
             {(item.actions || []).map((action, index) => (
-              <li key={index} className="flex items-start text-sm text-white/70 animate-stagger-fade-in" style={{ animationDelay: `${0.4 + index * 0.1}s` }}>
+              <li
+                key={index}
+                className="flex items-start text-sm text-white/70 animate-stagger-fade-in"
+                style={{ animationDelay: `${0.4 + index * 0.1}s` }}
+              >
                 <span className={`inline-block w-1.5 h-1.5 ${colors.accent} rounded-full mt-2 mr-3 flex-shrink-0 animate-scale-bounce`}></span>
                 {action}
               </li>
@@ -282,7 +316,7 @@ const ResultCard = ({ item, onDelete, onUpdated }) => {
                   placeholder="Edit extracted text..."
                 />
               ) : (
-                <p 
+                <p
                   className="text-sm text-white/80 whitespace-pre-wrap font-mono leading-relaxed"
                   dangerouslySetInnerHTML={{ __html: highlightText(item.extracted_text) }}
                 />
