@@ -48,7 +48,7 @@ def test_upload_extracts_classifies_and_tracks_timeline(client, monkeypatch):
     assert data["title"]
     assert data["completed"] is False
     assert data["due_date"] is not None
-    assert data["actions"]
+    assert isinstance(data["actions"], list)
     assert (main.UPLOAD_DIR / data["filename"]).exists()
 
     items = client.get("/items").json()
@@ -264,3 +264,52 @@ def test_classifier_detects_written_month_date():
     assert result["due_date"] is not None
     parsed = datetime.fromisoformat(result["due_date"])
     assert parsed.date().isoformat() == "2026-12-22"
+
+
+def test_classifier_cleans_ocr_noise_from_title():
+    result = classify_text(
+        '"@- | Assignment Submission Reminder\n'
+        "Deadline: December 22, 2026\n"
+        "Action Required: Submit the completed assignment report."
+    )
+    assert result["type"] == "REMINDER"
+    assert result["title"] == "Assignment Submission Reminder"
+    assert not result["title"].startswith('"')
+    assert "@" not in result["title"]
+    assert result["actions"] == ["Submit the completed assignment report."]
+
+
+def test_classifier_does_not_invent_actions():
+    result = classify_text("Lecture notes on database normalisation. Chapter 4 covers keys.")
+    assert result["type"] == "NOTE"
+    assert result["actions"] == []
+    assert not result["summary"].startswith("Note:")
+
+
+def test_classifier_summary_is_single_readable_line():
+    result = classify_text("Lecture notes:   Chapter 4\n\n     Covers   normal forms")
+    assert "\n" not in result["summary"]
+    assert "  " not in result["summary"]
+
+
+def test_classifier_summary_skips_repeated_title_on_multiline_text():
+    text = (
+        "Assignment Submission Reminder\n\n"
+        "Course: Database Management Systems\n\n"
+        "Deadline: December 22, 2026"
+    )
+    result = classify_text(text)
+    assert result["title"] == "Assignment Submission Reminder"
+    assert result["summary"].startswith("Course:")
+    assert "\n" not in result["summary"]
+    assert "  " not in result["summary"]
+
+
+def test_upload_cleans_title_but_keeps_raw_text(client, monkeypatch):
+    raw = '"@- | Assignment Submission Reminder\nDeadline: December 22, 2026'
+    monkeypatch.setattr(main, "extract_text_from_image", lambda path: raw)
+
+    item = upload(client).json()
+    assert item["extracted_text"] == raw
+    assert item["title"] == "Assignment Submission Reminder"
+    assert item["due_date"].startswith("2026-12-22")

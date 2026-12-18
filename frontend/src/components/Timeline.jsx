@@ -1,7 +1,9 @@
-
-import { useState, useEffect } from 'react';
-import { Clock, Upload, Edit3, Tag, CheckSquare, Calendar } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { Clock, Upload, Edit3, Tag, CheckSquare, Calendar, RefreshCw } from 'lucide-react';
 import axios from 'axios';
+import { formatDateTime, formatDueDate } from '../lib/format';
+
+const API_BASE_URL = 'http://localhost:8000';
 
 const actionIcons = {
   UPLOAD: Upload,
@@ -13,217 +15,132 @@ const actionIcons = {
 };
 
 const actionColors = {
-  UPLOAD: 'text-blue-400',
-  EDIT: 'text-green-400',
-  CATEGORY_CHANGE: 'text-purple-400',
-  COMPLETED: 'text-emerald-400',
-  UNCOMPLETED: 'text-orange-400',
-  DUE_DATE_SET: 'text-amber-400',
+  UPLOAD: 'text-task',
+  EDIT: 'text-accent',
+  CATEGORY_CHANGE: 'text-note',
+  COMPLETED: 'text-accent',
+  UNCOMPLETED: 'text-warning',
+  DUE_DATE_SET: 'text-reminder',
+};
+
+const formatAction = (entry) => {
+  const { action, old_value: oldValue, new_value: newValue, item_title: itemTitle, item_type: itemType } = entry;
+  const title = itemTitle || 'Untitled item';
+
+  switch (action) {
+    case 'UPLOAD':
+      return `Uploaded ${(itemType || 'item').toLowerCase()}: “${title}”`;
+    case 'EDIT':
+      return `Edited text in “${title}”`;
+    case 'CATEGORY_CHANGE':
+      return `Changed category from ${oldValue} to ${newValue} for “${title}”`;
+    case 'COMPLETED':
+      return `Marked “${title}” as complete`;
+    case 'UNCOMPLETED':
+      return `Marked “${title}” as open`;
+    case 'DUE_DATE_SET': {
+      const dateText = newValue ? formatDueDate(newValue) || newValue : 'cleared';
+      return `Set due date to ${dateText} for “${title}”`;
+    }
+    default:
+      return `${action} on “${title}”`;
+  }
 };
 
 const Timeline = () => {
-  const [timelineEntries, setTimelineEntries] = useState([]);
+  const [entries, setEntries] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
 
-  const API_BASE_URL = 'http://localhost:8000';
-
-  useEffect(() => {
-    fetchTimeline();
-
-    const refresh = () => fetchTimeline();
-
-    window.addEventListener('knowsnap:timeline-updated', refresh);
-
-    return () => {
-      window.removeEventListener('knowsnap:timeline-updated', refresh);
-    };
-  }, []);
-
-  const fetchTimeline = async () => {
+  const fetchTimeline = useCallback(async () => {
+    setLoading(true);
+    setError(null);
     try {
       const response = await axios.get(`${API_BASE_URL}/timeline`);
-      setTimelineEntries(response.data);
-    } catch (error) {
-      console.error('Failed to fetch timeline:', error);
+      setEntries(response.data);
+    } catch (err) {
+      console.error('Failed to fetch timeline:', err);
+      setError('Could not load activity.');
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
-  // Convert SQLite UTC timestamps to Indian Standard Time.
-  const formatTimestamp = (timestamp) => {
-    if (!timestamp) return 'Time unavailable';
+  useEffect(() => {
+    fetchTimeline();
+    const refresh = () => fetchTimeline();
+    window.addEventListener('knowsnap:timeline-updated', refresh);
+    return () => {
+      window.removeEventListener('knowsnap:timeline-updated', refresh);
+    };
+  }, [fetchTimeline]);
 
-    const hasTimezone = /(?:Z|[+-]\d{2}:\d{2})$/i.test(timestamp);
-
-    const utcTimestamp = hasTimezone
-      ? timestamp
-      : `${timestamp}Z`;
-
-    const date = new Date(utcTimestamp);
-
-    if (Number.isNaN(date.getTime())) {
-      return 'Time unavailable';
-    }
-
-    return date.toLocaleString('en-IN', {
-      timeZone: 'Asia/Kolkata',
-      day: 'numeric',
-      month: 'short',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: true,
-    });
-  };
-
-  const formatAction = (entry) => {
-    const {
-      action,
-      old_value,
-      new_value,
-      item_title,
-      item_type,
-    } = entry;
-
-    switch (action) {
-      case 'UPLOAD':
-        return `Uploaded ${(item_type || 'item').toLowerCase()}: "${item_title}"`;
-
-      case 'EDIT':
-        return `Edited text in "${item_title}"`;
-
-      case 'CATEGORY_CHANGE':
-        return `Changed category from ${old_value} to ${new_value} for "${item_title}"`;
-
-      case 'COMPLETED':
-        return `Marked "${item_title}" as completed`;
-
-      case 'UNCOMPLETED':
-        return `Marked "${item_title}" as incomplete`;
-
-      case 'DUE_DATE_SET': {
-        const dateStr = new_value
-          ? new Date(new_value).toLocaleDateString('en-IN', {
-              timeZone: 'Asia/Kolkata',
-            })
-          : 'cleared';
-
-        return `Set due date to ${dateStr} for "${item_title}"`;
-      }
-
-      default:
-        return `${action} on "${item_title}"`;
-    }
-  };
-
-  if (loading) {
-    return (
-      <div className="bg-[#1a1410] rounded-lg border border-[#faf5f0]/10 p-6">
-        <div className="flex items-center space-x-3 mb-4">
-          <div className="w-6 h-6 bg-[#faf5f0]/20 rounded animate-pulse"></div>
-          <div className="w-32 h-4 bg-[#faf5f0]/20 rounded animate-pulse"></div>
+  return (
+    <section className="card p-4" aria-label="Recent activity">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Clock className="h-4 w-4 text-muted" aria-hidden="true" />
+          <h2 className="text-sm font-semibold text-ink">Recent activity</h2>
         </div>
+        <button
+          type="button"
+          className="btn-icon"
+          onClick={fetchTimeline}
+          aria-label="Refresh activity"
+          title="Refresh activity"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+        </button>
+      </div>
 
-        <div className="space-y-3">
-          {[...Array(5)].map((_, i) => (
-            <div
-              key={i}
-              className="flex items-start space-x-3 animate-pulse"
-            >
-              <div className="w-2 h-2 bg-[#faf5f0]/20 rounded-full mt-2"></div>
-
-              <div className="flex-1 space-y-2">
-                <div className="w-3/4 h-3 bg-[#faf5f0]/20 rounded"></div>
-                <div className="w-1/2 h-2 bg-[#faf5f0]/20 rounded"></div>
+      {loading && entries.length === 0 ? (
+        <div className="mt-3 space-y-3" aria-hidden="true">
+          {[0, 1, 2].map((index) => (
+            <div key={index} className="flex gap-2.5">
+              <div className="skeleton mt-0.5 h-4 w-4 flex-shrink-0" />
+              <div className="flex-1">
+                <div className="skeleton h-3.5 w-full" />
+                <div className="skeleton mt-1.5 h-3 w-24" />
               </div>
             </div>
           ))}
         </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="bg-[#1a1410] rounded-lg border border-[#faf5f0]/10 p-6">
-      <div className="flex items-center space-x-3 mb-6">
-        <div className="w-8 h-8 bg-[#f97316]/10 rounded-lg flex items-center justify-center">
-          <Clock className="w-4 h-4 text-[#f97316]" />
-        </div>
-
-        <div>
-          <h3 className="text-lg font-bold text-[#faf5f0]">
-            Recent Activity
-          </h3>
-          <p className="text-sm text-[#faf5f0]/60">
-            Your latest actions and updates
-          </p>
-        </div>
-      </div>
-
-      {timelineEntries.length === 0 ? (
-        <div className="text-center py-8">
-          <Clock className="w-12 h-12 text-[#faf5f0]/20 mx-auto mb-3" />
-
-          <p className="text-[#faf5f0]/60">
-            No recent activity
-          </p>
-
-          <p className="text-sm text-[#faf5f0]/40">
-            Upload some screenshots to see your timeline
-          </p>
-        </div>
-      ) : (
-        <div className="space-y-4">
-          {timelineEntries.map((entry, index) => {
-            const ActionIcon =
-              actionIcons[entry.action] || Clock;
-
-            const colorClass =
-              actionColors[entry.action] || 'text-[#faf5f0]/60';
-
-            return (
-              <div
-                key={entry.id}
-                className="flex items-start space-x-3 p-3 rounded-lg hover:bg-[#faf5f0]/5 transition-colors animate-fade-in"
-                style={{ animationDelay: `${index * 100}ms` }}
-              >
-                <div
-                  className={`w-2 h-2 rounded-full mt-2 flex-shrink-0 ${colorClass.replace('text-', 'bg-')}`}
-                ></div>
-
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center space-x-2 mb-1">
-                    <ActionIcon
-                      className={`w-3 h-3 ${colorClass} flex-shrink-0`}
-                    />
-
-                    <p className="text-sm text-[#faf5f0]/80 truncate">
-                      {formatAction(entry)}
-                    </p>
-                  </div>
-
-                  <p className="text-xs text-[#faf5f0]/40">
-                    {formatTimestamp(entry.created_at)}
-                  </p>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {timelineEntries.length > 0 && (
-        <div className="mt-4 pt-4 border-t border-[#faf5f0]/10">
-          <button
-            onClick={fetchTimeline}
-            className="w-full py-2 px-4 rounded-lg bg-[#f97316]/10 hover:bg-[#f97316]/20 text-[#f97316] text-sm font-medium transition-colors"
-          >
-            Refresh Timeline
+      ) : error ? (
+        <div className="mt-3">
+          <p className="text-[13px] text-muted">{error}</p>
+          <button type="button" className="btn-text mt-1 !text-accent" onClick={fetchTimeline}>
+            Try again
           </button>
         </div>
+      ) : entries.length === 0 ? (
+        <p className="mt-2.5 text-[13px] leading-relaxed text-muted">
+          No activity yet. Uploads, edits and completions will appear here.
+        </p>
+      ) : (
+        <ul className="mt-3 max-h-[340px] space-y-3 overflow-y-auto pr-1">
+          {entries.map((entry) => {
+            const Icon = actionIcons[entry.action] || Clock;
+            const colorClass = actionColors[entry.action] || 'text-muted';
+            return (
+              <li key={entry.id} className="flex items-start gap-2.5">
+                <Icon
+                  className={`mt-0.5 h-3.5 w-3.5 flex-shrink-0 ${colorClass}`}
+                  aria-hidden="true"
+                />
+                <div className="min-w-0">
+                  <p className="break-words text-[13px] leading-snug text-ink-2">
+                    {formatAction(entry)}
+                  </p>
+                  <p className="mt-1 text-[11px] text-faint">
+                    {formatDateTime(entry.created_at)}
+                  </p>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
       )}
-    </div>
+    </section>
   );
 };
 

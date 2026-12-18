@@ -1,14 +1,14 @@
 {
-  "name": "KnowSnap - AI Screenshot Intelligence",
+  "name": "KnowSnap — Screenshot library",
   "short_name": "KnowSnap",
-  "description": "Transform screenshots into actionable knowledge with AI-powered OCR and intelligent classification",
+  "description": "Local-first screenshot organiser. Reads text with Tesseract OCR and sorts items with keyword rules.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0f0f23",
-  "theme_color": "#8B5CF6",
+  "background_color": "#F4F2ED",
+  "theme_color": "#1E6B57",
   "orientation": "portrait-primary",
-  "categories": ["productivity", "utilities", "business"],
-  "lang": "en-US",
+  "categories": ["productivity", "utilities"],
+  "lang": "en",
   "icons": [
     {
       "src": "/favicon.svg",
@@ -21,20 +21,6 @@
       "sizes": "512x512",
       "type": "image/svg+xml",
       "purpose": "any maskable"
-    }
-  ],
-  "screenshots": [
-    {
-      "src": "/screenshot-wide.png",
-      "sizes": "1280x720",
-      "type": "image/png",
-      "form_factor": "wide"
-    },
-    {
-      "src": "/screenshot-narrow.png",
-      "sizes": "750x1334",
-      "type": "image/png",
-      "form_factor": "narrow"
     }
   ]
 }

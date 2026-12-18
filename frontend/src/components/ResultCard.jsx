@@ -1,7 +1,30 @@
-
-import { useState, useEffect } from 'react';
-import { Trash2, Eye, EyeOff, CheckCircle, Calendar, BookOpen, Code, Clock, Edit3, Save, X, CheckSquare, Square } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import {
+  Trash2,
+  Eye,
+  EyeOff,
+  CheckCircle,
+  Calendar,
+  BookOpen,
+  Code,
+  Clock,
+  Edit3,
+  Copy,
+  CheckSquare,
+  Square,
+  Loader2,
+  Save,
+} from 'lucide-react';
 import axios from 'axios';
+import {
+  TYPE_LABELS,
+  toDateInputValue,
+  formatDateTime,
+  formatDueDate,
+  dueDateState,
+} from '../lib/format';
+
+const API_BASE_URL = 'http://localhost:8000';
 
 const typeIcons = {
   TASK: CheckCircle,
@@ -10,322 +33,338 @@ const typeIcons = {
   CODE: Code,
 };
 
-const typeColors = {
-  TASK: {
-    bg: 'bg-blue-500/10',
-    border: 'border-blue-400/30',
-    text: 'text-blue-300',
-    accent: 'bg-blue-400',
-    icon: 'text-blue-400'
-  },
-  REMINDER: {
-    bg: 'bg-amber-500/10',
-    border: 'border-amber-400/30',
-    text: 'text-amber-300',
-    accent: 'bg-amber-400',
-    icon: 'text-amber-400'
-  },
-  NOTE: {
-    bg: 'bg-purple-500/10',
-    border: 'border-purple-400/30',
-    text: 'text-purple-300',
-    accent: 'bg-purple-400',
-    icon: 'text-purple-400'
-  },
-  CODE: {
-    bg: 'bg-emerald-500/10',
-    border: 'border-emerald-400/30',
-    text: 'text-emerald-300',
-    accent: 'bg-emerald-400',
-    icon: 'text-emerald-400'
-  },
-};
-
-const ResultCard = ({ item, onDelete, onUpdated }) => {
-  const [showRawText, setShowRawText] = useState(false);
+const ResultCard = ({ item, onDelete, onUpdated, highlighted = false }) => {
+  const [showText, setShowText] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
-  const [editedText, setEditedText] = useState(item.extracted_text);
-  const [selectedType, setSelectedType] = useState(item.type);
-  const [dueDate, setDueDate] = useState(item.due_date ? new Date(item.due_date).toISOString().split('T')[0] : '');
-  const [isCompleted, setIsCompleted] = useState(item.completed || false);
+  const [editedText, setEditedText] = useState(item.extracted_text || '');
+  const [selectedType, setSelectedType] = useState(item.type || 'NOTE');
+  const [dueDate, setDueDate] = useState(toDateInputValue(item.due_date));
+  const [isCompleted, setIsCompleted] = useState(Boolean(item.completed));
   const [isUpdating, setIsUpdating] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [actionError, setActionError] = useState(null);
+  const timersRef = useRef([]);
 
   const TypeIcon = typeIcons[item.type] || BookOpen;
-  const colors = typeColors[item.type] || typeColors.NOTE;
-
-  const API_BASE_URL = 'http://localhost:8000';
+  const typeLabel = TYPE_LABELS[item.type] || 'Note';
+  const title = item.title?.trim() || 'Untitled item';
+  const dueState = dueDateState(item.due_date);
+  const dueLabel = formatDueDate(item.due_date);
+  const isOverdue = dueState.overdue && !item.completed && !isCompleted;
 
   useEffect(() => {
     setEditedText(item.extracted_text || '');
-    setSelectedType(item.type);
-    setDueDate(item.due_date ? new Date(item.due_date).toISOString().split('T')[0] : '');
-    setIsCompleted(item.completed || false);
+    setSelectedType(item.type || 'NOTE');
+    setDueDate(toDateInputValue(item.due_date));
+    setIsCompleted(Boolean(item.completed));
   }, [item]);
+
+  useEffect(() => {
+    const timers = timersRef.current;
+    return () => {
+      timers.forEach((timer) => clearTimeout(timer));
+    };
+  }, []);
+
+  const setTemporary = (setter, value, delay) => {
+    const timer = setTimeout(() => setter(value === true ? false : null), delay);
+    timersRef.current.push(timer);
+  };
 
   const notifyUpdated = () => {
     if (onUpdated) onUpdated();
     window.dispatchEvent(new Event('knowsnap:timeline-updated'));
   };
 
-  const handleDelete = () => {
-    if (window.confirm('Are you sure you want to delete this item?')) {
-      onDelete(item.id);
-    }
+  const startEditing = () => {
+    setEditedText(item.extracted_text || '');
+    setSelectedType(item.type || 'NOTE');
+    setDueDate(toDateInputValue(item.due_date));
+    setIsCompleted(Boolean(item.completed));
+    setActionError(null);
+    setIsEditing(true);
   };
 
   const handleSave = async () => {
     setIsUpdating(true);
+    setActionError(null);
     try {
       const updateData = {
         extracted_text: editedText,
         type: selectedType,
         completed: isCompleted,
-        due_date: dueDate || null
+        due_date: dueDate || null,
       };
-
       const response = await axios.put(`${API_BASE_URL}/items/${item.id}`, updateData);
-
-      setDueDate(response.data.due_date ? new Date(response.data.due_date).toISOString().split('T')[0] : '');
+      setDueDate(toDateInputValue(response.data.due_date));
       setIsEditing(false);
       notifyUpdated();
     } catch (error) {
       console.error('Failed to update item:', error);
-      alert('Failed to update item. Please try again.');
+      setActionError('Changes were not saved. Check that the backend is running and try again.');
     } finally {
       setIsUpdating(false);
     }
   };
 
   const handleCancel = () => {
-    setEditedText(item.extracted_text);
-    setSelectedType(item.type);
-    setDueDate(item.due_date ? new Date(item.due_date).toISOString().split('T')[0] : '');
-    setIsCompleted(item.completed || false);
+    setEditedText(item.extracted_text || '');
+    setSelectedType(item.type || 'NOTE');
+    setDueDate(toDateInputValue(item.due_date));
+    setIsCompleted(Boolean(item.completed));
+    setActionError(null);
     setIsEditing(false);
   };
 
   const toggleCompleted = async () => {
-    const newCompleted = !isCompleted;
-    setIsCompleted(newCompleted);
-
+    const next = !isCompleted;
+    setIsCompleted(next);
+    setActionError(null);
     try {
-      await axios.put(`${API_BASE_URL}/items/${item.id}`, { completed: newCompleted });
+      await axios.put(`${API_BASE_URL}/items/${item.id}`, { completed: next });
       notifyUpdated();
     } catch (error) {
       console.error('Failed to update completion status:', error);
-      setIsCompleted(!newCompleted);
+      setIsCompleted(!next);
+      setActionError('Could not change the task status.');
+      setTemporary(setActionError, null, 4000);
+    }
+  };
+
+  const handleDelete = () => {
+    if (window.confirm(`Delete “${title}”? This cannot be undone.`)) {
+      onDelete(item.id);
+    }
+  };
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(item.extracted_text || '');
+      setCopied(true);
+      setTemporary(setCopied, false, 2000);
+    } catch (error) {
+      console.error('Copy failed:', error);
+      setActionError('Copy failed. Your browser blocked clipboard access.');
+      setTemporary(setActionError, null, 4000);
     }
   };
 
   const highlightText = (text) => {
     if (!text) return '';
-
     const escaped = text
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;');
-
     return escaped.replace(
       /\*\*HIGHLIGHT\*\*(.*?)\*\*ENDHIGHLIGHT\*\*/g,
-      '<mark class="bg-yellow-200 text-black px-1 rounded">$1</mark>'
+      '<mark class="ocr-mark">$1</mark>'
     );
   };
 
-  // Interpret timezone-less database timestamps as UTC and display them in IST.
-  const formatTimestamp = (timestamp) => {
-    if (!timestamp) return 'Time unavailable';
-
-    const hasTimezone = /(?:Z|[+-]\d{2}:\d{2})$/i.test(timestamp);
-    const utcTimestamp = hasTimezone ? timestamp : `${timestamp}Z`;
-
-    const date = new Date(utcTimestamp);
-
-    if (Number.isNaN(date.getTime())) {
-      return 'Time unavailable';
-    }
-
-    return date.toLocaleString('en-IN', {
-      timeZone: 'Asia/Kolkata',
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: true,
-    });
-  };
-
   return (
-    <div className={`bg-[#1a1410] rounded-lg border ${colors.border} hover:border-[#f97316]/30 transition-all duration-500 overflow-hidden group hover:shadow-2xl hover:shadow-[#f97316]/20 hover:-translate-y-1 animate-card-flip ${isCompleted ? 'opacity-75' : ''}`}>
-      <div className="p-6">
-        <div className="flex items-start justify-between mb-4">
-          <div className="flex items-center space-x-3">
-            <div className={`p-2 rounded-lg ${colors.bg} border border-white/10 animate-scale-bounce`}>
-              <TypeIcon className={`h-4 w-4 ${colors.icon} animate-pulse`} />
-            </div>
+    <article
+      id={`item-${item.id}`}
+      className={`card result-card h-full ${isCompleted ? 'is-completed' : ''} ${
+        highlighted ? 'is-flash' : ''
+      }`}
+      aria-label={`${typeLabel}: ${title}`}
+    >
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className="type-chip" data-type={item.type}>
+            <TypeIcon className="h-3.5 w-3.5" aria-hidden="true" />
+            {typeLabel}
+          </span>
 
-            <div>
-              {isEditing ? (
-                <select
-                  value={selectedType}
-                  onChange={(e) => setSelectedType(e.target.value)}
-                  className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-[#1a1410] border border-white/20 text-white"
-                >
-                  <option value="TASK">Task</option>
-                  <option value="REMINDER">Reminder</option>
-                  <option value="NOTE">Note</option>
-                  <option value="CODE">Code</option>
-                </select>
+          {item.type === 'TASK' && !isEditing && (
+            <button
+              type="button"
+              className={`complete-toggle ${isCompleted ? 'is-done' : ''}`}
+              onClick={toggleCompleted}
+              disabled={isUpdating}
+              aria-pressed={isCompleted}
+              aria-label={isCompleted ? 'Mark task as open' : 'Mark task as complete'}
+              title={isCompleted ? 'Mark as open' : 'Mark as complete'}
+            >
+              {isCompleted ? (
+                <CheckSquare className="h-4 w-4" aria-hidden="true" />
               ) : (
-                <div className={`inline-flex items-center px-2 py-1 rounded-full text-xs font-medium ${colors.bg} ${colors.text} border border-white/10 animate-fade-in`}>
-                  {item.type}
-                </div>
+                <Square className="h-4 w-4" aria-hidden="true" />
               )}
+            </button>
+          )}
+        </div>
 
-              <div className="flex items-center text-xs text-white/60 mt-2 animate-fade-in" style={{ animationDelay: '0.1s' }}>
-                <Clock className="h-3 w-3 mr-1.5 animate-bounce" />
-                {formatTimestamp(item.created_at)}
-              </div>
-            </div>
+        {!isEditing && (
+          <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              className="btn-icon"
+              onClick={startEditing}
+              aria-label={`Edit ${title}`}
+              title="Edit item"
+            >
+              <Edit3 className="h-4 w-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="btn-icon btn-icon-danger"
+              onClick={handleDelete}
+              aria-label={`Delete ${title}`}
+              title="Delete item"
+            >
+              <Trash2 className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+        )}
+      </div>
+
+      {isEditing ? (
+        <div className="mt-4 space-y-3">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="field">
+              <span className="field-label">Category</span>
+              <select
+                className="input"
+                value={selectedType}
+                onChange={(event) => setSelectedType(event.target.value)}
+              >
+                <option value="TASK">Task</option>
+                <option value="REMINDER">Reminder</option>
+                <option value="NOTE">Note</option>
+                <option value="CODE">Code</option>
+              </select>
+            </label>
+            <label className="field">
+              <span className="field-label">Due date (optional)</span>
+              <input
+                type="date"
+                className="input"
+                value={dueDate}
+                onChange={(event) => setDueDate(event.target.value)}
+              />
+            </label>
           </div>
 
-          <div className="flex items-center space-x-2">
-            {item.type === 'TASK' && (
-              <button
-                onClick={toggleCompleted}
-                className={`p-2 rounded-lg transition-all duration-300 ${isCompleted ? 'text-green-400 hover:text-green-300' : 'text-white/60 hover:text-white'}`}
-                title={isCompleted ? 'Mark as incomplete' : 'Mark as complete'}
-              >
-                {isCompleted ? <CheckSquare className="h-4 w-4" /> : <Square className="h-4 w-4" />}
-              </button>
-            )}
+          <label className="field">
+            <span className="field-label">Extracted text</span>
+            <textarea
+              className="input font-mono text-[12.5px]"
+              rows={7}
+              value={editedText}
+              onChange={(event) => setEditedText(event.target.value)}
+              placeholder="Extracted text"
+            />
+          </label>
 
-            {isEditing ? (
-              <>
-                <button
-                  onClick={handleSave}
-                  disabled={isUpdating}
-                  className="p-2 rounded-lg bg-green-500/10 hover:bg-green-500/20 border border-green-400/20 text-green-400 hover:text-green-300 transition-all duration-300 hover:scale-110"
-                  title="Save changes"
-                >
-                  {isUpdating ? <div className="animate-spin h-4 w-4 border-2 border-green-400 border-t-transparent rounded-full" /> : <Save className="h-4 w-4" />}
-                </button>
-
-                <button
-                  onClick={handleCancel}
-                  className="p-2 rounded-lg bg-red-500/10 hover:bg-red-500/20 border border-red-400/20 text-red-400 hover:text-red-300 transition-all duration-300 hover:scale-110"
-                  title="Cancel editing"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </>
-            ) : (
-              <button
-                onClick={() => setIsEditing(true)}
-                className="p-2 rounded-lg bg-blue-500/10 hover:bg-blue-500/20 border border-blue-400/20 text-blue-400 hover:text-blue-300 transition-all duration-300 hover:scale-110"
-                title="Edit item"
-              >
-                <Edit3 className="h-4 w-4" />
-              </button>
-            )}
-
+          <div className="flex flex-wrap items-center gap-2">
             <button
-              onClick={handleDelete}
-              className="p-2 rounded-lg bg-red-500/10 hover:bg-red-500/20 border border-red-400/20 text-red-400 hover:text-red-300 transition-all duration-300 hover:scale-110 hover:rotate-12"
-              title="Delete"
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={handleSave}
+              disabled={isUpdating}
             >
-              <Trash2 className="h-4 w-4" />
+              {isUpdating ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Save className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              Save changes
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={handleCancel}
+              disabled={isUpdating}
+            >
+              Cancel
             </button>
           </div>
         </div>
+      ) : (
+        <>
+          <h3 className="card-title mt-3 line-clamp-2">{title}</h3>
 
-        <h3 className="text-lg font-display font-bold text-white mb-3 leading-tight animate-text-reveal">
-          {item.title}
-          {isCompleted && <span className="ml-2 text-green-400">✓</span>}
-        </h3>
+          {item.summary && (
+            <p className="card-summary mt-1.5 line-clamp-3">{item.summary}</p>
+          )}
 
-        <p className="text-white/80 mb-4 text-sm leading-relaxed animate-fade-in" style={{ animationDelay: '0.2s' }}>
-          {item.summary}
-        </p>
+          <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted">
+            <span
+              className="inline-flex items-center gap-1.5"
+              title="Upload time (Asia/Kolkata)"
+            >
+              <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+              {formatDateTime(item.created_at)}
+            </span>
 
-        {isEditing && (
-          <div className="mb-4 p-4 bg-[#1a1410]/50 rounded-lg border border-white/10">
-            <label className="block text-sm font-medium text-white/80 mb-2">
-              Due Date (optional)
-            </label>
-
-            <input
-              type="date"
-              value={dueDate}
-              onChange={(e) => setDueDate(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg bg-[#1a1410]/70 border border-white/10 text-white placeholder:text-white/40 focus:outline-none focus:ring-2 focus:ring-[#f97316]/50"
-            />
+            {dueLabel && (
+              <span className={`due-badge ${isOverdue ? 'is-overdue' : ''}`}>
+                <Calendar className="h-3.5 w-3.5" aria-hidden="true" />
+                {isOverdue ? 'Overdue · ' : 'Due '}
+                {dueLabel}
+              </span>
+            )}
           </div>
-        )}
 
-        {item.due_date && !isEditing && (
-          <div className="mb-4 flex items-center text-sm text-amber-300">
-            <Calendar className="h-4 w-4 mr-2" />
-            Due: {new Date(item.due_date).toLocaleDateString('en-US', {
-              weekday: 'short',
-              month: 'short',
-              day: 'numeric',
-              hour: '2-digit',
-              minute: '2-digit'
-            })}
-          </div>
-        )}
-
-        <div className="mb-4 animate-fade-in" style={{ animationDelay: '0.3s' }}>
-          <h4 className="text-sm font-semibold text-white mb-3 flex items-center">
-            <CheckCircle className="h-4 w-4 mr-2 text-green-400 animate-bounce" />
-            Action Items
-          </h4>
-
-          <ul className="space-y-2">
-            {(item.actions || []).map((action, index) => (
-              <li
-                key={index}
-                className="flex items-start text-sm text-white/70 animate-stagger-fade-in"
-                style={{ animationDelay: `${0.4 + index * 0.1}s` }}
-              >
-                <span className={`inline-block w-1.5 h-1.5 ${colors.accent} rounded-full mt-2 mr-3 flex-shrink-0 animate-scale-bounce`}></span>
-                {action}
-              </li>
-            ))}
-          </ul>
-        </div>
-
-        <div className={`border-t border-white/10 pt-4 transition-all duration-300 ${showRawText ? 'mt-4' : ''} animate-fade-in`} style={{ animationDelay: '0.5s' }}>
-          <button
-            onClick={() => setShowRawText(!showRawText)}
-            className="flex items-center text-sm text-white/60 hover:text-white transition-all duration-300 hover:scale-105"
-          >
-            {showRawText ? <EyeOff className="h-4 w-4 mr-2 animate-rotate-scale" /> : <Eye className="h-4 w-4 mr-2 animate-bounce" />}
-            {showRawText ? 'Hide' : 'Show'} extracted text
-          </button>
-
-          {showRawText && (
-            <div className="mt-3 p-4 bg-black/20 rounded-lg border border-white/10 transition-all duration-500 animate-slide-up-bounce">
-              {isEditing ? (
-                <textarea
-                  value={editedText}
-                  onChange={(e) => setEditedText(e.target.value)}
-                  className="w-full h-32 px-3 py-2 rounded-lg bg-[#1a1410]/70 border border-white/10 text-white placeholder:text-white/40 focus:outline-none focus:ring-2 focus:ring-[#f97316]/50 resize-none"
-                  placeholder="Edit extracted text..."
-                />
-              ) : (
-                <p
-                  className="text-sm text-white/80 whitespace-pre-wrap font-mono leading-relaxed"
-                  dangerouslySetInnerHTML={{ __html: highlightText(item.extracted_text) }}
-                />
-              )}
+          {Array.isArray(item.actions) && item.actions.length > 0 && (
+            <div className="mt-4 border-t border-line pt-3.5">
+              <p className="eyebrow !text-[10px]">Action items</p>
+              <ul className="mt-2 space-y-1.5">
+                {item.actions.map((action, index) => (
+                  <li
+                    key={index}
+                    className="flex items-start gap-2 text-[13px] leading-relaxed text-ink-2"
+                  >
+                    <span
+                      className="mt-[7px] h-1 w-1 flex-shrink-0 rounded-full bg-accent"
+                      aria-hidden="true"
+                    />
+                    <span className="min-w-0 break-words">{action}</span>
+                  </li>
+                ))}
+              </ul>
             </div>
           )}
-        </div>
-      </div>
-    </div>
+
+          <div className="mt-auto pt-4">
+            {showText && (
+              <div className="extracted-text mb-3 animate-fade-in">
+                <p dangerouslySetInnerHTML={{ __html: highlightText(item.extracted_text) }} />
+              </div>
+            )}
+
+            <div className="flex items-center justify-between gap-2 border-t border-line pt-3.5">
+              <button
+                type="button"
+                className="btn-text"
+                onClick={() => setShowText((value) => !value)}
+                aria-expanded={showText}
+              >
+                {showText ? (
+                  <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                {showText ? 'Hide extracted text' : 'Show extracted text'}
+              </button>
+
+              <button type="button" className="btn-text" onClick={handleCopy}>
+                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                {copied ? 'Copied' : 'Copy text'}
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+
+      {actionError && (
+        <p role="alert" className="mt-3 text-xs leading-relaxed text-danger">
+          {actionError}
+        </p>
+      )}
+    </article>
   );
 };
 

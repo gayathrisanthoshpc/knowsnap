@@ -1,29 +1,170 @@
 import re
 from datetime import datetime, timedelta
 
+# Leading OCR noise such as: "@- | Assignment Submission Reminder
+_LEADING_NOISE = re.compile(r"^[^0-9A-Za-z]+")
+_TRAILING_NOISE = re.compile(r"[\s|~^`_=*#-]+$")
+_LABELED_ACTION = re.compile(
+    r"^(?:action required|actions? required|action items?|next steps?|to-?do|task|reminder)\s*[:\-]\s*(.+)$",
+    re.IGNORECASE,
+)
+_ACTION_VERB = re.compile(
+    r"^(?:submit|upload|complete|finish|send|review|read|prepare|update|check|"
+    r"email|call|pay|book|schedule|attend|register|reply|return|print|bring|"
+    r"collect|confirm|sign|remind|set)\b",
+    re.IGNORECASE,
+)
+
+
+def _clean_lines(text):
+    """Return non-empty lines with repeated spaces collapsed."""
+    lines = []
+    for raw in (text or "").splitlines():
+        line = re.sub(r"\s+", " ", raw).strip()
+        if line:
+            lines.append(line)
+    return lines
+
+
+def _strip_leading_noise(line):
+    """Remove symbols that OCR adds before real text, without touching words."""
+    line = (line or "").strip()
+    previous = None
+    while line and line != previous:
+        previous = line
+        line = _LEADING_NOISE.sub("", line).strip()
+    return line
+
+
+def _shorten(text, limit):
+    text = re.sub(r"\s+", " ", text or "").strip()
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    if " " in cut:
+        cut = cut.rsplit(" ", 1)[0]
+    cut = cut.rstrip(" ,;:-")
+    return f"{cut}…" if cut else text[:limit]
+
+
+def _normalise_for_compare(text):
+    return re.sub(r"[^a-z0-9]+", " ", (text or "").lower()).strip()
+
+
+def _same_text(a, b):
+    first = _normalise_for_compare(a)
+    second = _normalise_for_compare(b)
+    if not first or not second:
+        return False
+    return first == second or first.startswith(second + " ") or second.startswith(first + " ")
+
+
+def _first_meaningful_line(text):
+    for line in _clean_lines(text):
+        cleaned = _strip_leading_noise(line)
+        if cleaned:
+            return cleaned
+    return ""
+
+
+def clean_title(text, fallback="Item", limit=80):
+    """Clean one title line. Keep wording, remove OCR noise at the edges."""
+    raw = (text or "").strip()
+    first = raw.splitlines()[0] if raw else ""
+    line = _strip_leading_noise(first)
+    line = _TRAILING_NOISE.sub("", line).strip()
+    line = re.sub(r"\s+", " ", line)
+    if not line:
+        line = fallback
+    return _shorten(line, limit)
+
+
+def build_summary(text, title, limit=160):
+    """Build a readable one-line preview from the real text (no prefixes)."""
+    cleaned_lines = []
+    for raw in (text or "").splitlines():
+        line = re.sub(r"\s+", " ", raw).strip()
+        if not line:
+            continue
+        if not cleaned_lines and _same_text(_strip_leading_noise(line), title):
+            continue
+        cleaned_lines.append(line)
+
+    if cleaned_lines:
+        source = " ".join(cleaned_lines)
+    else:
+        source = re.sub(r"\s+", " ", text or "").strip()
+
+    source = _strip_leading_noise(source)
+    if not source:
+        return title
+    return _shorten(source, limit)
+
+
+def extract_action_items(text, title):
+    """Return action lines that come from the text only. Never invent any."""
+    actions = []
+    seen = set()
+
+    for line in _clean_lines(text):
+        candidate = None
+        labeled = _LABELED_ACTION.match(line)
+        if labeled:
+            candidate = labeled.group(1).strip()
+        elif _ACTION_VERB.match(line):
+            candidate = line
+
+        if not candidate:
+            continue
+
+        candidate = _strip_leading_noise(candidate)
+        candidate = re.sub(r"\s+", " ", candidate).strip(" -;\t")
+        if not candidate or _same_text(candidate, title):
+            continue
+
+        key = candidate.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        actions.append(_shorten(candidate, 140))
+        if len(actions) >= 4:
+            break
+
+    return actions
+
+
+def _keyword_hit(keyword, text_lower):
+    keyword = keyword.lower()
+    if re.fullmatch(r"[a-z]+", keyword):
+        # Word start match: "remind" matches "reminder", "test" matches "testing".
+        return re.search(r"\b" + re.escape(keyword), text_lower) is not None
+    return keyword in text_lower
+
+
 def classify_text(text):
     """
     Classify the extracted text using rule-based keyword matching.
     """
+    text = text or ""
     text_lower = text.lower()
-    
+
     # Define keywords for each category
     task_keywords = [
         'homework', 'assignment', 'todo', 'due', 'deadline', 'complete', 'finish',
         'submit', 'task', 'project', 'work', 'study', 'exam', 'test', 'quiz'
     ]
-    
+
     reminder_keywords = [
         'meeting', 'appointment', 'remind', 'schedule', 'event', 'calendar',
         'time', 'date', 'tomorrow', 'today', 'next week', 'monday', 'tuesday',
         'wednesday', 'thursday', 'friday', 'saturday', 'sunday'
     ]
-    
+
     note_keywords = [
         'lecture', 'notes', 'summary', 'article', 'information', 'study',
         'chapter', 'section', 'page', 'book', 'reading', 'research'
     ]
-    
+
     code_keywords = [
         'function', 'class', 'import', 'def ', 'var ', 'const ', 'let ',
         'print(', 'console.log', 'if ', 'for ', 'while ', 'return ',
@@ -31,13 +172,13 @@ def classify_text(text):
         'select ', 'from ', 'where ', 'insert ', 'update ', 'delete ',
         '<html>', '<body>', '<div>', '<script>', 'git ', 'npm ', 'pip '
     ]
-    
+
     # Count keyword matches
-    task_score = sum(1 for keyword in task_keywords if keyword in text_lower)
-    reminder_score = sum(1 for keyword in reminder_keywords if keyword in text_lower)
-    note_score = sum(1 for keyword in note_keywords if keyword in text_lower)
-    code_score = sum(1 for keyword in code_keywords if keyword in text_lower)
-    
+    task_score = sum(1 for keyword in task_keywords if _keyword_hit(keyword, text_lower))
+    reminder_score = sum(1 for keyword in reminder_keywords if _keyword_hit(keyword, text_lower))
+    note_score = sum(1 for keyword in note_keywords if _keyword_hit(keyword, text_lower))
+    code_score = sum(1 for keyword in code_keywords if _keyword_hit(keyword, text_lower))
+
     # Check for code patterns (strong indicators)
     code_patterns = [
         r'\bdef\s+\w+\s*\(',  # Python function
@@ -49,11 +190,11 @@ def classify_text(text):
         r'npm\s+install',  # NPM commands
         r'pip\s+install',  # PIP commands
     ]
-    
+
     for pattern in code_patterns:
         if re.search(pattern, text_lower):
             code_score += 2  # Boost code score
-    
+
     # Determine the type with highest score
     scores = {
         'TASK': task_score,
@@ -61,45 +202,37 @@ def classify_text(text):
         'NOTE': note_score,
         'CODE': code_score
     }
-    
+
     max_type = max(scores, key=scores.get)
 
     # Give an explicit reminder-style heading priority over keyword counts.
-    first_line = next(
-        (line.strip() for line in text.splitlines() if line.strip()),
-        ""
-    )
+    first_line = _strip_leading_noise(_first_meaningful_line(text))
     if re.search(r'\b(?:reminder|appointment|meeting)\b', first_line, re.IGNORECASE):
         max_type = 'REMINDER'
-    
+
     # If all scores are 0, default to NOTE
     if scores[max_type] == 0:
         max_type = 'NOTE'
-    
+
     # Detect due dates
     due_date = detect_due_date(text)
-    
-    # Highlight important keywords
+
+    # Highlight important keywords (API compatibility)
     highlighted_text = highlight_keywords(text)
-    
-    # Generate title and summary based on type
+
+    # Generate title, summary and action items from the text only
     if max_type == 'TASK':
         title = extract_task_title(text)
-        summary = f"Task identified: {text[:100]}{'...' if len(text) > 100 else ''}"
-        actions = ["Mark as complete", "Set reminder", "Add to calendar"]
     elif max_type == 'REMINDER':
         title = extract_reminder_title(text)
-        summary = f"Reminder: {text[:100]}{'...' if len(text) > 100 else ''}"
-        actions = ["Set notification", "Add to calendar", "Mark as done"]
     elif max_type == 'NOTE':
         title = extract_note_title(text)
-        summary = f"Note: {text[:100]}{'...' if len(text) > 100 else ''}"
-        actions = ["Review later", "Add tags", "Share with others"]
     else:  # CODE
         title = extract_code_title(text)
-        summary = f"Code snippet: {text[:100]}{'...' if len(text) > 100 else ''}"
-        actions = ["Save to repository", "Test the code", "Document usage"]
-    
+
+    summary = build_summary(text, title)
+    actions = extract_action_items(text, title)
+
     return {
         "type": max_type,
         "title": title,
@@ -109,84 +242,79 @@ def classify_text(text):
         "highlighted_text": highlighted_text
     }
 
+
 def extract_task_title(text):
     """Extract a title for task items."""
-    lines = text.strip().split('\n')
-    first_line = lines[0].strip()
-    
-    # Look for task-like patterns
+    first_line = _first_meaningful_line(text)
+
     task_patterns = [
-        r'^(?:homework|assignment|task|todo):\s*(.+)$',
-        r'^(.+?)(?:\s+due|\s+by|\s+deadline)',
-        r'^(.+?)(?:\s+complete|\s+finish|\s+submit)'
+        r'^(?:homework|assignment|task|todo)\s*[:\-]\s*(.+)$',
+        r'^(.+?)\s+(?:is\s+)?(?:due|by|deadline)\b',
     ]
-    
+
     for pattern in task_patterns:
         match = re.search(pattern, first_line, re.IGNORECASE)
         if match:
-            return match.group(1).strip()
-    
-    # Fallback to first line or first 50 chars
-    return first_line[:50] if len(first_line) > 0 else "Task"
+            return clean_title(match.group(1), "Task")
+
+    return clean_title(first_line, "Task")
+
 
 def extract_reminder_title(text):
     """Extract a title for reminder items."""
-    lines = text.strip().split('\n')
-    first_line = lines[0].strip()
-    
-    # Look for reminder patterns
+    first_line = _first_meaningful_line(text)
+
     reminder_patterns = [
-        r'^(?:meeting|appointment|reminder):\s*(.+)$',
-        r'^(.+?)(?:\s+at\s+\d|\s+on\s+\w+|\s+tomorrow|\s+today)'
+        r'^(?:meeting|appointment|reminder)\s*[:\-]\s*(.+)$',
+        r'^(.+?)\s+(?:at\s+\d|on\s+\w+|tomorrow|today)\b',
     ]
-    
+
     for pattern in reminder_patterns:
         match = re.search(pattern, first_line, re.IGNORECASE)
         if match:
-            return match.group(1).strip()
-    
-    return first_line[:50] if len(first_line) > 0 else "Reminder"
+            return clean_title(match.group(1), "Reminder")
+
+    return clean_title(first_line, "Reminder")
+
 
 def extract_note_title(text):
     """Extract a title for note items."""
-    lines = text.strip().split('\n')
-    first_line = lines[0].strip()
-    
-    # Look for note patterns
+    first_line = _first_meaningful_line(text)
+
     note_patterns = [
-        r'^(?:lecture|notes|summary):\s*(.+)$',
-        r'^(.+?)(?:\s+-\s+notes|\s+summary|\s+key\s+points)'
+        r'^(?:lecture|notes|summary)\s*[:\-]\s*(.+)$',
+        r'^(.+?)\s+-\s+notes\b',
     ]
-    
+
     for pattern in note_patterns:
         match = re.search(pattern, first_line, re.IGNORECASE)
         if match:
-            return match.group(1).strip()
-    
-    return first_line[:50] if len(first_line) > 0 else "Notes"
+            return clean_title(match.group(1), "Notes")
+
+    return clean_title(first_line, "Notes")
+
 
 def extract_code_title(text):
     """Extract a title for code items."""
-    lines = text.strip().split('\n')
-    
-    # Look for function/class definitions
-    for line in lines[:5]:  # Check first 5 lines
-        line = line.strip()
+    lines = _clean_lines(text)
+
+    for line in lines[:5]:
+        line = _strip_leading_noise(line)
         patterns = [
             r'\bdef\s+(\w+)',  # Python function
             r'\bfunction\s+(\w+)',  # JS function
             r'\bclass\s+(\w+)',  # Class
             r'import\s+(.+)',  # Import
         ]
-        
+
         for pattern in patterns:
             match = re.search(pattern, line, re.IGNORECASE)
             if match:
-                return f"Code: {match.group(1)}"
-    
-    # Fallback
-    first_line = lines[0].strip()
-    return first_line[:50] if len(first_line) > 0 else "Code Snippet"
+                return clean_title(f"Code: {match.group(1)}", "Code snippet")
+
+    first_line = _first_meaningful_line(text)
+    return clean_title(first_line, "Code snippet")
+
 
 def detect_due_date(text):
     """
@@ -195,13 +323,13 @@ def detect_due_date(text):
     """
     text_lower = text.lower()
     now = datetime.now()
-    
+
     # Pattern for explicit dates (MM/DD/YYYY, DD/MM/YYYY, etc.)
     date_patterns = [
         r'(\d{1,2})[/-](\d{1,2})[/-](\d{4})',  # MM/DD/YYYY or DD/MM/YYYY
         r'(\d{4})[/-](\d{1,2})[/-](\d{1,2})',  # YYYY/MM/DD
     ]
-    
+
     # Detect dates written with month names, such as December 22, 2026.
     named_date_patterns = [
         (
@@ -234,13 +362,13 @@ def detect_due_date(text):
                     year, month, day = int(match.group(1)), int(match.group(2)), int(match.group(3))
                 else:  # Assume MM/DD/YYYY
                     month, day, year = int(match.group(1)), int(match.group(2)), int(match.group(3))
-                
+
                 due_date = datetime(year, month, day)
                 if due_date > now:
                     return due_date.isoformat()
             except ValueError:
                 continue
-    
+
     # Pattern for relative dates
     relative_patterns = [
         (r'\btomorrow\b', timedelta(days=1)),
@@ -248,7 +376,7 @@ def detect_due_date(text):
         (r'\bin (\d+) days?\b', lambda m: timedelta(days=int(m.group(1)))),
         (r'\bin (\d+) weeks?\b', lambda m: timedelta(weeks=int(m.group(1)))),
     ]
-    
+
     for pattern, delta_func in relative_patterns:
         match = re.search(pattern, text_lower)
         if match:
@@ -258,58 +386,57 @@ def detect_due_date(text):
                 delta = delta_func
             due_date = now + delta
             return due_date.isoformat()
-    
+
     # Pattern for specific times (today at X PM)
     time_patterns = [
         r'\btoday at (\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b',
         r'\btomorrow at (\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b',
     ]
-    
+
     for pattern in time_patterns:
         match = re.search(pattern, text_lower)
         if match:
             hour = int(match.group(1))
             minute = int(match.group(2)) if match.group(2) else 0
             am_pm = match.group(3).lower() if match.group(3) else None
-            
+
             if am_pm == 'pm' and hour != 12:
                 hour += 12
             elif am_pm == 'am' and hour == 12:
                 hour = 0
-            
+
             if 'tomorrow' in pattern and 'tomorrow' in text_lower:
                 due_date = now + timedelta(days=1)
             else:
                 due_date = now
-            
+
             due_date = due_date.replace(hour=hour, minute=minute, second=0, microsecond=0)
             if due_date > now:
                 return due_date.isoformat()
-    
+
     return None
+
 
 def highlight_keywords(text):
     """
     Highlight important keywords in the text.
     Returns the text with keywords wrapped in highlight markers.
     """
-    # Keywords to highlight
-    highlight_keywords = [
+    highlight_words = [
         'urgent', 'important', 'asap', 'deadline', 'due', 'today', 'tomorrow',
         'meeting', 'call', 'submit', 'complete', 'finish', 'review', 'check',
         'email', 'phone', 'contact', 'schedule', 'remind', 'remember'
     ]
-    
-    highlighted_text = text
-    
-    for keyword in highlight_keywords:
-        # Case-insensitive replacement with word boundaries
+
+    highlighted_text = text or ""
+
+    for keyword in highlight_words:
         pattern = r'\b(' + re.escape(keyword) + r')\b'
         highlighted_text = re.sub(
-            pattern, 
-            r'**HIGHLIGHT**\1**ENDHIGHLIGHT**', 
-            highlighted_text, 
+            pattern,
+            r'**HIGHLIGHT**\1**ENDHIGHLIGHT**',
+            highlighted_text,
             flags=re.IGNORECASE
         )
-    
+
     return highlighted_text

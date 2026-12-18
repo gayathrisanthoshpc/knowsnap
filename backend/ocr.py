@@ -2,7 +2,7 @@ import os
 from pathlib import Path
 
 import pytesseract
-from PIL import Image, ImageEnhance, ImageFilter
+from PIL import Image, ImageEnhance
 
 
 def _configure_tesseract():
@@ -22,15 +22,15 @@ def _configure_tesseract():
 
 def extract_text_from_image(image_path):
     """
-    Extract text from an image using Tesseract OCR with preprocessing.
+    Extract text from an image using Tesseract OCR.
+    Uses light preprocessing only: grayscale and a small contrast lift.
     Raises RuntimeError when the OCR engine is not available.
     """
     _configure_tesseract()
     try:
-        img = Image.open(image_path)
-        img = img.convert("L")
-        img = ImageEnhance.Contrast(img).enhance(2.0)
-        img = img.filter(ImageFilter.MedianFilter(size=3))
+        with Image.open(image_path) as source:
+            img = source.convert("L")
+        img = ImageEnhance.Contrast(img).enhance(1.35)
         text = pytesseract.image_to_string(img)
         return text.strip()
     except pytesseract.TesseractNotFoundError as exc:

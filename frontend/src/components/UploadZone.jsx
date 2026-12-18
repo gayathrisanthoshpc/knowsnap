@@ -1,182 +1,202 @@
-import { useState, useRef } from 'react';
-import { Upload, Image as ImageIcon, Loader2, X, Sparkles } from 'lucide-react';
+import { useRef, useState } from 'react';
+import { Upload, Image as ImageIcon, Loader2, X, FileText } from 'lucide-react';
 
-const UploadZone = ({ onUpload, loading }) => {
+const MAX_FILE_SIZE = 10 * 1024 * 1024;
+const ALLOWED_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
+
+const validateFile = (file) => {
+  const name = (file.name || '').toLowerCase();
+  const extensionOk = /\.(png|jpe?g|webp)$/.test(name);
+  const typeOk = !file.type || ALLOWED_TYPES.includes(file.type);
+  if (!extensionOk || !typeOk) {
+    return 'Use a PNG, JPG or WebP image.';
+  }
+  if (file.size > MAX_FILE_SIZE) {
+    return 'The file is larger than 10 MB.';
+  }
+  if (file.size === 0) {
+    return 'The file is empty.';
+  }
+  return null;
+};
+
+const UploadZone = ({ onUpload, loading = false, uploadProgress = 0 }) => {
   const [selectedFile, setSelectedFile] = useState(null);
   const [preview, setPreview] = useState(null);
-  const [isDragOver, setIsDragOver] = useState(false);
-  const fileInputRef = useRef(null);
+  const [localError, setLocalError] = useState(null);
+  const [isOver, setIsOver] = useState(false);
+  const inputRef = useRef(null);
 
-  const handleFileSelect = (file) => {
-    if (file) {
-      setSelectedFile(file);
-      const reader = new FileReader();
-      reader.onload = (e) => setPreview(e.target.result);
-      reader.readAsDataURL(file);
+  const chooseFile = (file) => {
+    setLocalError(null);
+    if (!file) return;
+    const problem = validateFile(file);
+    if (problem) {
+      setLocalError(problem);
+      return;
     }
-  };
-
-  const handleDrop = (e) => {
-    e.preventDefault();
-    setIsDragOver(false);
-    const file = e.dataTransfer.files[0];
-    if (file && file.type.startsWith('image/')) {
-      handleFileSelect(file);
-    }
-  };
-
-  const handleDragOver = (e) => {
-    e.preventDefault();
-    setIsDragOver(true);
-  };
-
-  const handleDragLeave = (e) => {
-    e.preventDefault();
-    setIsDragOver(false);
-  };
-
-  const handleClick = () => {
-    fileInputRef.current.click();
-  };
-
-  const handleFileInputChange = (e) => {
-    const file = e.target.files[0];
-    handleFileSelect(file);
-  };
-
-  const handleAnalyze = () => {
-    if (selectedFile) {
-      onUpload(selectedFile);
-    }
+    setSelectedFile(file);
+    const reader = new FileReader();
+    reader.onload = (event) => setPreview(event.target.result);
+    reader.readAsDataURL(file);
   };
 
   const clearFile = () => {
     setSelectedFile(null);
     setPreview(null);
-    fileInputRef.current.value = '';
+    setLocalError(null);
+    if (inputRef.current) inputRef.current.value = '';
+  };
+
+  const handleDrop = (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setIsOver(false);
+    if (loading) return;
+    const file = event.dataTransfer.files?.[0];
+    if (file) chooseFile(file);
+  };
+
+  const handleDragOver = (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!loading) setIsOver(true);
+  };
+
+  const handleDragLeave = (event) => {
+    event.preventDefault();
+    setIsOver(false);
+  };
+
+  const openPicker = () => {
+    if (!loading) inputRef.current?.click();
+  };
+
+  const handleInputChange = (event) => {
+    const file = event.target.files?.[0];
+    chooseFile(file);
+    event.target.value = '';
+  };
+
+  const handleStart = () => {
+    if (selectedFile && !loading) {
+      setLocalError(null);
+      onUpload(selectedFile);
+    }
   };
 
   return (
-    <div className="mb-8 animate-slide-up-bounce">
-      <div className="max-w-lg mx-auto">
+    <div>
+      {!selectedFile ? (
         <div
-          className={`relative bg-[#0F0F0F] border-2 border-dashed rounded-2xl p-8 text-center transition-all duration-500 cursor-pointer group hover:shadow-2xl hover:shadow-[#FF6044]/30 ${
-            isDragOver
-              ? 'border-[#FF6044]/60 bg-[#FF6044]/10 shadow-2xl shadow-[#FF6044]/20 scale-105 animate-glow-pulse'
-              : 'border-white/20 hover:border-[#FF6044]/50 hover:bg-[#FF6044]/5'
-          }`}
+          className={`dropzone ${isOver ? 'is-over' : ''}`}
+          onClick={openPicker}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault();
+              openPicker();
+            }
+          }}
           onDrop={handleDrop}
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
-          onClick={!preview ? handleClick : undefined}
+          role="button"
+          tabIndex={0}
+          aria-label="Upload a screenshot. Click to choose a file, or drop an image here."
         >
-          {/* Enhanced Animated background elements */}
-          <div className="absolute inset-0 rounded-2xl overflow-hidden">
-            <div className="absolute -top-10 -left-10 w-20 h-20 bg-gradient-to-r from-purple-500/20 to-pink-500/20 rounded-full blur-xl animate-morph-bg"></div>
-            <div className="absolute -bottom-10 -right-10 w-16 h-16 bg-gradient-to-r from-blue-500/20 to-purple-500/20 rounded-full blur-xl animate-morph-bg" style={{ animationDelay: '3s' }}></div>
-            <div className="absolute top-1/2 left-1/2 w-12 h-12 bg-gradient-to-r from-yellow-500/20 to-orange-500/20 rounded-full blur-xl animate-morph-bg transform -translate-x-1/2 -translate-y-1/2" style={{ animationDelay: '6s' }}></div>
-          </div>
-
-          {preview ? (
-            <div className="relative space-y-6 animate-stagger-fade-in">
-              <div className="relative animate-card-flip">
+          <span className="mx-auto flex h-11 w-11 items-center justify-center rounded-[10px] border border-line bg-surface text-accent">
+            <Upload className="h-5 w-5" aria-hidden="true" />
+          </span>
+          <p className="mt-3 text-sm font-medium text-ink">Drop a screenshot here</p>
+          <p className="mt-1 text-[13px] text-muted">or click to choose a file</p>
+          <p className="mt-3 text-xs text-faint">PNG, JPG or WebP · up to 10 MB</p>
+          {localError && (
+            <p role="alert" className="mt-3 text-xs font-medium text-danger">
+              {localError}
+            </p>
+          )}
+        </div>
+      ) : (
+        <div className="rounded-[12px] border border-line bg-surface-2 p-4">
+          <div className="flex items-start gap-3">
+            <div className="flex h-16 w-16 flex-shrink-0 items-center justify-center overflow-hidden rounded-[8px] border border-line bg-surface">
+              {preview ? (
                 <img
                   src={preview}
-                  alt="Preview"
-                  className="max-w-full h-48 object-contain mx-auto rounded-xl shadow-2xl border border-white/20 backdrop-blur-sm hover:scale-105 transition-transform duration-300"
+                  alt="Selected screenshot preview"
+                  className="h-full w-full object-cover"
                 />
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    clearFile();
-                  }}
-                  className="absolute -top-2 -right-2 p-2 bg-red-500/80 hover:bg-red-600/80 backdrop-blur-xl rounded-full text-white transition-all duration-200 shadow-lg hover:scale-110 animate-pulse"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-
-              <div className="space-y-3 animate-fade-in-up" style={{ animationDelay: '0.3s' }}>
-                <div className="bg-black/20 rounded-lg p-4 border border-white/10 hover:border-white/20 transition-colors duration-300">
-                  <p className="text-sm font-semibold text-white truncate">{selectedFile.name}</p>
-                  <p className="text-xs text-white/70 mt-1">
-                    {(selectedFile.size / 1024 / 1024).toFixed(2)} MB • {selectedFile.type.split('/')[1].toUpperCase()}
-                  </p>
-                </div>
-
-                <button
-                  onClick={handleClick}
-                  className="text-sm text-[#FF6044] hover:text-[#FF6044]/80 underline transition-colors duration-200 hover:scale-105 transform"
-                >
-                  Choose different file
-                </button>
-              </div>
+              ) : (
+                <ImageIcon className="h-5 w-5 text-muted" aria-hidden="true" />
+              )}
             </div>
-          ) : (
-            <div className="relative space-y-6">
-              <div className="relative">
-                <div className={`p-6 rounded-2xl bg-[#FF6044]/10 border border-white/10 transition-all duration-500 group-hover:scale-110 group-hover:bg-[#FF6044]/20 animate-scale-bounce ${
-                  isDragOver ? 'scale-110 bg-[#FF6044]/20 border-[#FF6044]/60 animate-glow-pulse' : ''
-                }`}>
-                  <Upload className={`mx-auto h-16 w-16 transition-all duration-500 animate-bounce ${
-                    isDragOver ? 'text-[#FF6044] scale-110 animate-rotate-scale' : 'text-white/70 group-hover:text-[#FF6044]'
-                  }`} />
-                </div>
+            <div className="min-w-0 flex-1">
+              <p className="flex items-center gap-1.5 truncate text-sm font-medium text-ink">
+                <FileText className="h-3.5 w-3.5 flex-shrink-0 text-muted" aria-hidden="true" />
+                <span className="truncate">{selectedFile.name}</span>
+              </p>
+              <p className="mt-0.5 text-xs text-muted">
+                {(selectedFile.size / 1024 / 1024).toFixed(2)} MB
+              </p>
+              {!loading && (
+                <button
+                  type="button"
+                  className="btn-text mt-2"
+                  onClick={clearFile}
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  Remove file
+                </button>
+              )}
+            </div>
+          </div>
 
-                {/* Enhanced Floating sparkles */}
-                <div className="absolute -top-2 -right-2 animate-float-particle">
-                  <Sparkles className="h-6 w-6 text-yellow-400 animate-bounce" />
-                </div>
-                <div className="absolute -bottom-2 -left-2 animate-float-particle" style={{ animationDelay: '1s' }}>
-                  <Sparkles className="h-4 w-4 text-blue-400 animate-bounce" style={{ animationDelay: '0.5s' }} />
-                </div>
+          {loading && (
+            <div className="mt-4">
+              <div className="flex items-center justify-between text-xs text-muted">
+                <span className="inline-flex items-center gap-1.5 font-medium text-accent">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  {uploadProgress >= 100 ? 'Reading text with OCR…' : 'Uploading screenshot…'}
+                </span>
+                <span>{uploadProgress}%</span>
               </div>
-
-              <div className="space-y-3">
-                <h3 className="text-2xl font-bold text-white animate-text-reveal">
-                  Drop your screenshot here
-                </h3>
-                <p className="text-white/70 animate-fade-in" style={{ animationDelay: '0.3s' }}>
-                  or click to browse files (PNG, JPG, WebP)
-                </p>
-                <div className="flex items-center justify-center space-x-2 text-xs text-white/50 animate-fade-in" style={{ animationDelay: '0.5s' }}>
-                  <div className="w-2 h-2 bg-green-400 rounded-full animate-pulse"></div>
-                  <span>Maximum file size: 10MB</span>
-                </div>
+              <div className="mt-2 progress-track">
+                <div
+                  className="progress-bar"
+                  style={{ width: `${Math.max(6, uploadProgress)}%` }}
+                />
               </div>
             </div>
           )}
+
+          {localError && (
+            <p role="alert" className="mt-3 text-xs font-medium text-danger">
+              {localError}
+            </p>
+          )}
+
+          {!loading && (
+            <button
+              type="button"
+              className="btn btn-primary mt-4 w-full"
+              onClick={handleStart}
+            >
+              <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+              Process screenshot
+            </button>
+          )}
         </div>
+      )}
 
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="image/*"
-          onChange={handleFileInputChange}
-          className="hidden"
-        />
-
-        {selectedFile && (
-          <button
-            onClick={handleAnalyze}
-            disabled={loading}
-            className="mt-8 w-full bg-[#FF6044] hover:bg-[#FF6044]/90 text-white py-4 px-8 rounded-2xl font-semibold shadow-2xl shadow-[#FF6044]/30 transition-all duration-300 transform hover:scale-105 hover:shadow-[#FF6044]/40 disabled:opacity-50 disabled:cursor-not-allowed disabled:transform-none flex items-center justify-center border border-white/10"
-          >
-            {loading ? (
-              <>
-                <Loader2 className="animate-spin h-6 w-6 mr-3" />
-                Analyzing Screenshot...
-              </>
-            ) : (
-              <>
-                <ImageIcon className="h-6 w-6 mr-3" />
-                Analyze Screenshot
-                <Sparkles className="h-5 w-5 ml-3 animate-pulse" />
-              </>
-            )}
-          </button>
-        )}
-      </div>
+      <input
+        ref={inputRef}
+        type="file"
+        accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
+        onChange={handleInputChange}
+        className="sr-only"
+        tabIndex={-1}
+        aria-hidden="true"
+      />
     </div>
   );
 };
