@@ -4,9 +4,9 @@ KnowSnap turns screenshots into a searchable local library. It extracts text wit
 
 ## Demo
 
-[Watch the KnowSnap preview](docs/demo.webm)
+[Watch the KnowSnap demo on Google Drive](https://drive.google.com/file/d/1IyWCaU97coxVhfdoZsv9dRapWBWywTr5/view?usp=sharing)
 
-The preview is a silent, reduced resolution edit of the supplied screen recording. The original recording is retained separately. The preview omits the opening browser navigation and file picker sequence.
+The demo opens in Google Drive's video player. A [local preview](docs/demo.webm) is also available as a silent, reduced resolution edit of the recording.
 
 ## Screenshots
 
