@@ -67,6 +67,41 @@ FastAPI
                        └── Timeline entries
 ```
 
+### OCR pipeline
+
+1. Uploaded bytes are validated: extension, decoded image format and size, with a 10 MiB limit.
+2. Pillow opens the image and converts it to grayscale. Contrast is increased slightly (factor 1.35).
+3. `pytesseract` sends the prepared image to the local Tesseract executable and returns plain text.
+4. The backend strips surrounding whitespace. If Tesseract is missing, the API returns a clear 503 error. If no text is found, the upload is rejected and the temporary file is removed.
+
+The image is not sent to any external service. Tesseract is an OCR engine only; it does not classify content.
+
+### Rule-based classification
+
+The classifier is a deterministic set of Python rules in `backend/classifier.py`. It does not use a machine-learning model.
+
+- **Category scoring:** TASK, REMINDER, NOTE and CODE each receive points for keyword matches. Strong code syntax patterns add extra points to CODE.
+- **Code detection:** CODE requires real code syntax such as a function definition, class definition with a colon or brace, import statement, HTML tag, variable declaration, SQL statement or a command such as `git add`. Common English words such as "class" or "import" do not score on their own.
+- **Dates:** numeric dates use day-first format (DD/MM/YYYY) by default, because that is the common format in India. Month-first (MM/DD/YYYY) is used only when the day-first reading is invalid, such as `12/31/2027`. ISO dates (YYYY-MM-DD), month names and relative phrases such as "tomorrow" are also supported. Past dates are ignored.
+- **Derived fields:** the title, one-line summary and up to four action items are built from the extracted text. Action items come only from lines that start with a recognized action verb or a label such as "Action Required:". Wrapped lines are joined until the sentence ends or a new field starts. Nothing is invented.
+
+### Database design
+
+SQLite stores two tables through SQLAlchemy:
+
+- **items** — `id`, `filename`, `extracted_text`, `type`, `title`, `summary`, `actions` (JSON text), `completed`, `due_date`, `created_at` and `updated_at`.
+- **timeline_entries** — `id`, `item_id` (foreign key to `items.id` with `ON DELETE CASCADE`), `action`, `old_value`, `new_value` and `created_at`.
+
+The original image stays in `backend/uploads/`. The database stores only its filename. Deleting an item removes its timeline rows and its image file. On startup, `database.py` applies repeatable migrations, rebuilds older timeline tables that lack cascade deletion, and creates a timestamped backup before changing an existing database.
+
+### Engineering decisions
+
+- **Local-first, single user:** SQLite and local files keep setup simple and keep personal screenshots on the user's computer. The tradeoff is that KnowSnap has no accounts, sharing or sync.
+- **Rules instead of a machine-learning model:** the classifier has no training data or model file to maintain, runs quickly on a normal CPU, works offline and gives predictable results that are easy to debug. The tradeoff is that unseen wording can be misclassified, so the interface allows the user to change the category and edit extracted text.
+- **Tesseract instead of a vision model:** OCR solves the text-extraction step without API keys, network calls or per-image cost. The tradeoff is that OCR quality depends on the screenshot.
+- **Minimal image preprocessing:** grayscale and a small contrast lift improve Tesseract results without distorting text.
+- **Tests use temporary paths:** pytest fixtures create a temporary database and upload folder, so tests never touch the user's local data.
+
 ## Technology stack
 
 | Component | Technology |
@@ -193,7 +228,7 @@ From `backend/` with the virtual environment active
 python -m pytest tests
 ```
 
-The pytest fixtures use temporary database and upload locations. Tests cover API behavior, classification and SQLite migrations.
+The pytest fixtures use temporary database and upload locations. Tests cover API behavior, classification, due-date parsing, action extraction and SQLite migrations. Regression tests cover day-first Indian dates, code versus ordinary-text classification, and wrapped multi-line action items.
 
 From `frontend/`
 
@@ -207,15 +242,16 @@ These commands run ESLint and build the frontend with Vite.
 ## Current limitations
 
 - KnowSnap uses a single local workspace. It has no authentication, user ownership or multi-user isolation.
-- Classification and date detection use rules and may need manual correction.
+- Classification and date detection use rules and may need manual correction. Numeric dates without a clear day or month use day-first format by default.
 - Editing extracted text does not regenerate the title, preview, action items or detected due date.
 - Reminders are categorized records. The application does not send notifications or create calendar events.
 - The frontend API address and allowed development origins are fixed in source.
 - Uploaded images are stored on the backend filesystem. The API does not provide an image download endpoint.
+- The project is a local tool, not a deployed multi-user service. There is no hosted public demo. The README shows a recorded demo and screenshots.
 
 ## Future improvements
 
-Potential improvements include configurable API addresses, more flexible date parsing, regeneration of derived fields after edits, and optional notification integrations. Public multi-user use would also require authentication, ownership checks and private storage.
+Potential improvements include configurable API addresses, optional locale and date-format settings, regeneration of derived fields after edits, and optional notification integrations. Public multi-user use would also require authentication, ownership checks and private storage.
 
 ## Contributing
 

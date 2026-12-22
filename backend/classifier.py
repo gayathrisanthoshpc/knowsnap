@@ -101,12 +101,28 @@ def build_summary(text, title, limit=160):
     return _shorten(source, limit)
 
 
+def _is_metadata_line(line):
+    """Return True when a line looks like a 'Label: value' field."""
+    return re.match(r"^[A-Za-z][A-Za-z0-9 /&_-]{0,30}:\s*", line) is not None
+
+
+def _ends_sentence(line):
+    return line.rstrip().endswith((".", "!", "?"))
+
+
 def extract_action_items(text, title):
     """Return action lines that come from the text only. Never invent any."""
     actions = []
     seen = set()
+    raw_lines = (text or "").splitlines()
+    index = 0
 
-    for line in _clean_lines(text):
+    while index < len(raw_lines):
+        line = re.sub(r"\s+", " ", raw_lines[index]).strip()
+        index += 1
+        if not line:
+            continue
+
         candidate = None
         labeled = _LABELED_ACTION.match(line)
         if labeled:
@@ -117,6 +133,21 @@ def extract_action_items(text, title):
         if not candidate:
             continue
 
+        # OCR often wraps one sentence over several lines. Join the wrapped
+        # lines until the sentence ends or a new field starts.
+        parts = [candidate]
+        while not _ends_sentence(parts[-1]) and index < len(raw_lines):
+            next_line = re.sub(r"\s+", " ", raw_lines[index]).strip()
+            if not next_line:
+                break
+            if _is_metadata_line(next_line):
+                break
+            if _LABELED_ACTION.match(next_line) or _ACTION_VERB.match(next_line):
+                break
+            parts.append(next_line)
+            index += 1
+
+        candidate = " ".join(parts)
         candidate = _strip_leading_noise(candidate)
         candidate = re.sub(r"\s+", " ", candidate).strip(" -;\t")
         if not candidate or _same_text(candidate, title):
@@ -165,12 +196,11 @@ def classify_text(text):
         'chapter', 'section', 'page', 'book', 'reading', 'research'
     ]
 
+    # Only tokens that are very unlikely in ordinary text. Weaker hints such
+    # as the word "class", "for" or "return" appear in normal sentences, so
+    # they are matched with code patterns below instead.
     code_keywords = [
-        'function', 'class', 'import', 'def ', 'var ', 'const ', 'let ',
-        'print(', 'console.log', 'if ', 'for ', 'while ', 'return ',
-        'public ', 'private ', 'void ', 'int ', 'string ', 'boolean',
-        'select ', 'from ', 'where ', 'insert ', 'update ', 'delete ',
-        '<html>', '<body>', '<div>', '<script>', 'git ', 'npm ', 'pip '
+        'def ', 'print(', 'console.log', '#include', '<?php', 'std::', '=>'
     ]
 
     # Count keyword matches
@@ -179,16 +209,24 @@ def classify_text(text):
     note_score = sum(1 for keyword in note_keywords if _keyword_hit(keyword, text_lower))
     code_score = sum(1 for keyword in code_keywords if _keyword_hit(keyword, text_lower))
 
-    # Check for code patterns (strong indicators)
+    # Check for code patterns (strong indicators). Each pattern needs code
+    # syntax, so ordinary sentences that only contain words such as "class"
+    # or "import" do not score as CODE.
     code_patterns = [
-        r'\bdef\s+\w+\s*\(',  # Python function
-        r'\bfunction\s+\w+\s*\(',  # JS function
-        r'\bclass\s+\w+',  # Class definition
-        r'import\s+\w+',  # Import statements
-        r'<\w+>',  # HTML tags
-        r'git\s+(add|commit|push|pull)',  # Git commands
-        r'npm\s+install',  # NPM commands
-        r'pip\s+install',  # PIP commands
+        r'(?m)^\s*def\s+\w+\s*\(',  # Python function
+        r'\bfunction\s+\w*\s*\([^)]*\)\s*\{',  # JS function
+        r'\bclass\s+[a-z_]\w*(?:\s*\([^)]*\))?\s*[:{]',  # Class definition
+        r'(?m)^\s*(?:from\s+[\w.]+\s+import\s+\w+|import\s+[\w.*]+)',
+        r'</?[a-z][a-z0-9-]*[^<>]*>',  # HTML or XML tag
+        r'\bgit\s+(?:add|commit|push|pull|clone)\b',  # Git commands
+        r'\bnpm\s+(?:install|run)\b',  # NPM commands
+        r'\bpip\s+install\b',  # PIP commands
+        r'(?m)^\s*(?:const|let|var)\s+\w+\s*=',  # Variable declaration
+        r'\b(?:public|private|protected)\s+(?:static\s+)?'
+        r'(?:void|int|string|boolean|double|float|long|[a-z]\w*(?:<[^>]+>)?)'
+        r'\s+\w+\s*\(',  # Java or C-style method
+        r'(?m)^\s*(?:select\b.+\bfrom\b|insert\s+into\b|update\s+\w+\s+set\b|delete\s+from\b)',
+        r'\b(?:console\.log|print)\s*\(',
     ]
 
     for pattern in code_patterns:
@@ -324,11 +362,23 @@ def detect_due_date(text):
     text_lower = text.lower()
     now = datetime.now()
 
-    # Pattern for explicit dates (MM/DD/YYYY, DD/MM/YYYY, etc.)
-    date_patterns = [
-        r'(\d{1,2})[/-](\d{1,2})[/-](\d{4})',  # MM/DD/YYYY or DD/MM/YYYY
-        r'(\d{4})[/-](\d{1,2})[/-](\d{1,2})',  # YYYY/MM/DD
-    ]
+    # Explicit numeric dates. KnowSnap treats slash and hyphen dates as
+    # day-first (DD/MM/YYYY) by default, which is the format used in India.
+    # Month-first (MM/DD/YYYY) is used only when the day-first reading is
+    # impossible, for example 12/31/2027. ISO dates (YYYY-MM-DD) stay as-is.
+    year_first = re.findall(r'(?<!\d)(\d{4})[/-](\d{1,2})[/-](\d{1,2})(?!\d)', text)
+    day_first = re.findall(r'(?<!\d)(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?!\d)', text)
+
+    numeric_dates = []
+    for year, month, day in year_first:
+        numeric_dates.append((int(year), int(month), int(day)))
+    for first, second, year in day_first:
+        first, second, year = int(first), int(second), int(year)
+        numeric_dates.append((year, second, first))  # DD/MM/YYYY
+        try:
+            datetime(year, second, first)
+        except ValueError:
+            numeric_dates.append((year, first, second))  # MM/DD/YYYY fallback
 
     # Detect dates written with month names, such as December 22, 2026.
     named_date_patterns = [
@@ -354,20 +404,13 @@ def detect_due_date(text):
                 except ValueError:
                     continue
 
-    for pattern in date_patterns:
-        match = re.search(pattern, text)
-        if match:
-            try:
-                if len(match.group(1)) == 4:  # YYYY/MM/DD
-                    year, month, day = int(match.group(1)), int(match.group(2)), int(match.group(3))
-                else:  # Assume MM/DD/YYYY
-                    month, day, year = int(match.group(1)), int(match.group(2)), int(match.group(3))
-
-                due_date = datetime(year, month, day)
-                if due_date > now:
-                    return due_date.isoformat()
-            except ValueError:
-                continue
+    for year, month, day in numeric_dates:
+        try:
+            due_date = datetime(year, month, day)
+        except ValueError:
+            continue
+        if due_date > now:
+            return due_date.isoformat()
 
     # Pattern for relative dates
     relative_patterns = [

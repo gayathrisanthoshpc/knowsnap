@@ -5,7 +5,7 @@ import pytest
 from PIL import Image
 
 import main
-from classifier import classify_text
+from classifier import classify_text, detect_due_date
 from models import Item, TimelineEntry
 
 
@@ -260,10 +260,10 @@ def test_assignment_submission_reminder_classification():
 
 
 def test_classifier_detects_written_month_date():
-    result = classify_text("Assignment submission deadline: December 22, 2026")
+    result = classify_text("Assignment submission deadline: January 15, 2027")
     assert result["due_date"] is not None
     parsed = datetime.fromisoformat(result["due_date"])
-    assert parsed.date().isoformat() == "2026-12-22"
+    assert parsed.date().isoformat() == "2027-01-15"
 
 
 def test_classifier_cleans_ocr_noise_from_title():
@@ -306,10 +306,98 @@ def test_classifier_summary_skips_repeated_title_on_multiline_text():
 
 
 def test_upload_cleans_title_but_keeps_raw_text(client, monkeypatch):
-    raw = '"@- | Assignment Submission Reminder\nDeadline: December 22, 2026'
+    raw = '"@- | Assignment Submission Reminder\nDeadline: January 15, 2027'
     monkeypatch.setattr(main, "extract_text_from_image", lambda path: raw)
 
     item = upload(client).json()
     assert item["extracted_text"] == raw
     assert item["title"] == "Assignment Submission Reminder"
-    assert item["due_date"].startswith("2026-12-22")
+    assert item["due_date"].startswith("2027-01-15")
+
+
+def test_due_date_parses_day_first_indian_dates():
+    assert detect_due_date("Submit assignment 05/01/2027") == "2027-01-05T00:00:00"
+    assert detect_due_date("Submit assignment 25/01/2027") == "2027-01-25T00:00:00"
+
+
+def test_due_date_handles_ambiguous_dates_consistently():
+    assert detect_due_date("Submit assignment 5/1/2027") == "2027-01-05T00:00:00"
+    assert detect_due_date("Submit assignment 05-01-2027") == "2027-01-05T00:00:00"
+
+
+def test_due_date_falls_back_to_month_first_when_day_is_impossible():
+    assert detect_due_date("Submit assignment 12/31/2027") == "2027-12-31T00:00:00"
+
+
+def test_due_date_keeps_iso_format():
+    assert detect_due_date("Submit assignment 2027-01-25") == "2027-01-25T00:00:00"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Your class timetable for Monday",
+        "Please import the data before the meeting",
+        "The class starts at 10 am",
+        "Return the book to the library",
+    ],
+)
+def test_ordinary_text_is_not_classified_as_code(text):
+    assert classify_text(text)["type"] != "CODE"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "def hello():\n    print('hi')",
+        "function greet(name) {\n  return name;\n}",
+        "class User(Base):\n    pass",
+        "const total = price * quantity;",
+        "import React from 'react'",
+        "<div class='card'>Hello</div>",
+        "SELECT name FROM students WHERE id = 1",
+        "public static void main(String[] args) { }",
+        "git add .",
+    ],
+)
+def test_genuine_code_snippets_are_classified_as_code(text):
+    assert classify_text(text)["type"] == "CODE"
+
+
+def test_wrapped_action_line_is_joined_from_the_text():
+    text = (
+        "Assignment Submission Reminder\n"
+        "Action Required: Submit the completed\n"
+        "assignment report.\n"
+        "Deadline: 25/01/2027"
+    )
+    result = classify_text(text)
+    assert result["actions"] == ["Submit the completed assignment report."]
+    assert result["due_date"] == "2027-01-25T00:00:00"
+
+
+def test_multiline_action_stops_before_the_next_field():
+    text = (
+        "Assignment Submission Reminder\n"
+        "Reminder: Upload the final PDF to the college\n"
+        "portal before the deadline.\n"
+        "Priority: High"
+    )
+    result = classify_text(text)
+    assert result["type"] == "REMINDER"
+    assert result["actions"] == [
+        "Upload the final PDF to the college portal before the deadline."
+    ]
+
+
+def test_wrapped_action_does_not_swallow_the_next_action():
+    text = (
+        "Action Required: Submit the completed\n"
+        "assignment report.\n"
+        "Bring your ID card"
+    )
+    result = classify_text(text)
+    assert result["actions"] == [
+        "Submit the completed assignment report.",
+        "Bring your ID card",
+    ]
